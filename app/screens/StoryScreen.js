@@ -441,8 +441,15 @@ function StoryScreen({ route }) {
         }
       : null
   );
-  // 待還原的捲動位置：非 null 時，捲動 effect 會把列表定位到此 offset（還原劇情後的捲動落點）。
-  const [pendingScrollOffset, setPendingScrollOffset] = useState(null);
+  // 繼續閱讀還原後的「黏底」狀態（見下方「捲動控制」）：state 觸發首次貼底與解除，
+  // ref 供 FlatList 事件處理即時讀取（不受閉包舊值影響）。
+  const [restorePinActive, setRestorePinActive] = useState(false);
+  const restorePinRef = useRef(false);
+  // 還原重建出的那一份 story 陣列：黏底期間 story 不再是它＝劇情已推進（點擊、Auto）或已換場次。
+  // 用參考比對而非長度：換場次時 story 先清空再從 1 段累加，長度判斷會誤以為「還沒推進」。
+  const restoredStoryRef = useRef(null);
+  // 還原重建出的段落數：作為 FlatList 首批渲染數，讓重建段落一次量到實際高度。
+  const restoredCountRef = useRef(0);
 
   // 組出存檔 payload：一律帶上最新的 story / screen / scrollOffset，並把目前已造訪的
   // 對話 order 序列存成 path（含分歧選擇），回來才能重建使用者實際看過的劇情。
@@ -473,6 +480,48 @@ function StoryScreen({ route }) {
   // 讓 AppState / 離開畫面的監聽器持有穩定參考，又能讀到最新的 persistProgress。
   const persistProgressRef = useRef(persistProgress);
   persistProgressRef.current = persistProgress;
+
+  // 畫面當下的閱讀位置鏡像：購買彈窗的 onPress 閉包建立得早，直接讀 state 可能是舊值。
+  const readingSpotRef = useRef(null);
+  readingSpotRef.current = {
+    index,
+    readableCount: Array.isArray(queryInfo.screenings) ? queryInfo.screenings.length : 0,
+    screeningsTotal: queryInfo.screeningsTotal,
+  };
+
+  // 解鎖成功後「開始閱讀」的落點：直接取畫面當下的位置，不讀先前的存檔（1104 審稿 C1）。
+  // 存檔可能漏寫或停在較早的位置（還原貼底期間、舊版 Auto 在背景推進），以存檔推算會倒退重看。
+  // 回傳 cachedIndex；無法由畫面判定時回 null，由呼叫端退回 startReadingService。
+  // 只讀 ref，故 deps 為空、參考穩定。
+  const resolveCurrentReadingSpot = useCallback(() => {
+    const { index: idx, readableCount, screeningsTotal } = readingSpotRef.current;
+    // 試閱場次播畢：清單被試閱截斷（可讀場次數 < 原始場次數），且已推進到截斷尾端之後。
+    // 此時 idx.screen 正好是完整清單中第一個付費場次 → 從該場開頭接續。
+    if (
+      readableCount > 0 &&
+      typeof screeningsTotal === 'number' &&
+      readableCount < screeningsTotal &&
+      idx.screen >= readableCount
+    ) {
+      return { story: 0, screen: idx.screen, scrollOffset: 0, path: [] };
+    }
+    // 場次中途（內容已載入、還原已完成）：原地接續目前讀到的那一句。
+    if (
+      idx.story != null &&
+      idx.screen < readableCount &&
+      !restoreRef.current &&
+      storyRef.current.length > 0
+    ) {
+      return {
+        story: idx.story,
+        screen: idx.screen,
+        scrollOffset: scrollOffsetRef.current,
+        path: storyRef.current.map((it) => it?.order).filter((o) => o != null),
+      };
+    }
+    // 其餘（尚未載入任何內容、本章讀完需接下一章）交給 startReadingService
+    return null;
+  }, []);
 
   // 保底存檔：「翻頁即存」無法涵蓋「只捲動沒翻頁」「剛跨場次就離開」「被系統殺掉」等情形，
   // 故於 App 進背景與離開本畫面（返回鍵 / 卸載）時，各補一次以最新位置（含捲動）寫入。
@@ -1003,9 +1052,19 @@ function StoryScreen({ route }) {
                           jumpTo(jump);
                           return;
                         }
-                        // 其餘一律依閱讀紀錄進「下一個該讀的場次」（見 startReadingService）。
-                        // 進度已由翻頁即存寫入；抑制離開保底存檔，避免重掛前又寫回舊位置。
+                        // 抑制離開保底存檔，避免重掛前又寫回舊位置。
                         skipPersistRef.current = true;
+                        // 優先用畫面當下的位置（試閱播畢＝第一個付費場次開頭；場次中途＝目前那一句），
+                        // 先寫進繼續觀看再重掛：重掛後立刻離開也不會遺失進度。
+                        const spot = resolveCurrentReadingSpot();
+                        if (spot) {
+                          const record = { ...screenStartBaseRef.current, cachedIndex: spot };
+                          console.log('[startReading] 依畫面當下位置接續 →', spot);
+                          await storage.storeStory(record, 'continueStory');
+                          rawNavigation.replace(routes.STORY, { ...record, name, author });
+                          return;
+                        }
+                        // 畫面判定不了時，依閱讀紀錄進「下一個該讀的場次」（見 startReadingService）。
                         const params = await resolveStartReadingParams({
                           storyId,
                           storyData,
@@ -1036,7 +1095,7 @@ function StoryScreen({ route }) {
         },
       ]
     );
-  }, [storyId, priceCoins, coins, name, navigation, rawNavigation, refreshCoins, storyData, author, nochapter, chapterId, read_range_end, free_open, jumpTo]);
+  }, [storyId, priceCoins, coins, name, navigation, rawNavigation, refreshCoins, storyData, author, nochapter, chapterId, read_range_end, free_open, jumpTo, resolveCurrentReadingSpot]);
 
   // 進入場次、對話內容首次載入時寫入一次閱讀紀錄
   useEffect(() => {
@@ -1143,6 +1202,9 @@ function StoryScreen({ route }) {
         'content.len=', queryInfo.content.length, '重建後story.len=', rebuilt.length,
         'index.story=', index.story, 'scrollOffset=', r.scrollOffset);
 
+      // 先記段數再 setStory：重建後的那次 render 才會以它作為 FlatList 首批渲染數
+      restoredCountRef.current = rebuilt.length;
+      restoredStoryRef.current = rebuilt;
       setStory(rebuilt);
       storyRef.current = rebuilt;
       // 對齊 index.story 至最後造訪段落，後續點擊／選擇才能正確續看（若已相同則不更新，避免本 effect 重跑）
@@ -1151,7 +1213,9 @@ function StoryScreen({ route }) {
       if (lastIdx >= 0 && lastIdx !== index.story) {
         setIndex((prev) => ({ ...prev, story: lastIdx }));
       }
-      setPendingScrollOffset(r.scrollOffset ?? 0);
+      // 開始黏底：最後一行貼齊畫面底部，直到使用者拖曳、劇情推進或達保險上限
+      restorePinRef.current = true;
+      setRestorePinActive(true);
       return;
     }
 
@@ -1180,17 +1244,18 @@ function StoryScreen({ route }) {
   }, [index.story, queryInfo.content, finishToHome]);
 
   // 劇情序列（story）變更後存檔：在此存才讀得到最新的造訪路徑（含分歧選擇）。
-  // 還原進行中（restoreRef 尚未消費或捲動尚未定位）不存，避免覆寫成中間狀態。
+  // 只有「劇情尚未重建」（restoreRef 未消費）時不存，避免把存檔的 path 洗成空的。
+  // 還原後的黏底期間照常存（1104 審稿 C1）：重建完成後 story 就是完整造訪路徑；
+  // 舊版在捲動還原中一律略過，effect 又只依賴 [story]，貼底結束後不會補存——
+  // 從繼續觀看進來馬上用 Auto 時，前幾段推進都沒存到，之後「開始閱讀」會倒退重看。
   useEffect(() => {
     storyRef.current = story; // 同步鏡像，供保底存檔讀取最新路徑
     if (restoreRef.current) {
       console.log('[紀錄診斷] 存檔略過：還原尚未完成 (restoreRef 仍在)，story.len=', story.length);
       return;
     }
-    if (pendingScrollOffset != null) {
-      console.log('[紀錄診斷] 存檔略過：捲動還原中 (pendingScrollOffset)，story.len=', story.length);
-      return;
-    }
+    // 剛重建、尚未推進：內容與載入的存檔相同，沒有新進度（此時 index.story 也可能還沒對齊）
+    if (restorePinRef.current && story === restoredStoryRef.current) return;
     if (skipPersistRef.current) return;
     if (index.story === null || !story.length) return;
     const payload = buildPayload();
@@ -1200,46 +1265,46 @@ function StoryScreen({ route }) {
   }, [story]);
 
   // 捲動控制：
-  //  - 還原階段（pendingScrollOffset != null）：事件驅動的「釘底」——目標語意是「最後一段
-  //    （上次閱讀的最後一行）貼齊視窗底」，等同 scrollToEnd。不用 scrollToIndex：虛擬化下
-  //    最後一段多半尚未掛載/量測，對未量測 index 呼叫會直接失敗（停在上方）；也不用固定延遲
-  //    計時器：圖片/影片載入時間不可控，計時器到點後高度仍在變就會「浮在中間」且不再修正。
-  //    改由 FlatList onContentSizeChange 於每次內容尺寸變化（項目掛載、媒體載入撐高）時
-  //    重新 scrollToEnd 貼底，直到高度穩定（RESTORE_SETTLE_MS 內無變化）或使用者開始拖曳
-  //    （onScrollBeginDrag）才結束還原，天然收斂、不猜時序。
+  //  - 還原階段（restorePinActive）：「黏底」——最後一段（上次閱讀的最後一行）貼齊視窗底，等同
+  //    scrollToEnd。不用 scrollToIndex：虛擬化下最後一段多半尚未量測，呼叫會失敗而停在上方。
+  //    黏底期間每次內容尺寸變化（項目掛載、圖片／影片載入撐高）與清單版面變化都重新貼底，
+  //    直到下列任一情形才解除：
+  //      1. 使用者開始拖曳（onScrollBeginDrag）——捲動交還手勢；
+  //      2. 劇情推進出新段落（點擊或 Auto）或換場次——交給下方「一般新增段落」的自動捲動；
+  //      3. 保險上限 RESTORE_PIN_MAX_MS。
+  //    舊版以「500ms 內高度不再變化」判定結束：圖片先以 4:3、影片先以 16:9 佔位，載入較慢時
+  //    撐高發生在貼底結束之後，最後一行被推出畫面、看起來像捲到上面去（1104 審稿 C2）。
   //  - 一般新增段落：自動捲到最新一段
-  const RESTORE_SETTLE_MS = 500;
-  const restoreSettleTimerRef = useRef(null);
-  // 重置「高度穩定」計時器：每次貼底後重新起算，RESTORE_SETTLE_MS 內沒有再變化即結束還原。
-  const scheduleRestoreSettle = () => {
-    if (restoreSettleTimerRef.current) clearTimeout(restoreSettleTimerRef.current);
-    restoreSettleTimerRef.current = setTimeout(() => {
-      restoreSettleTimerRef.current = null;
-      console.log('還原捲動位置 → 貼底完成（高度已穩定），story.len=', storyRef.current.length);
-      setPendingScrollOffset(null);
-    }, RESTORE_SETTLE_MS);
-  };
-  // 立即結束還原釘底（使用者開始拖曳時呼叫，避免與手勢打架）。
-  const finishRestore = () => {
-    if (restoreSettleTimerRef.current) {
-      clearTimeout(restoreSettleTimerRef.current);
-      restoreSettleTimerRef.current = null;
-    }
-    setPendingScrollOffset(null);
-  };
+  const RESTORE_PIN_MAX_MS = 10000;
+  const releaseRestorePin = useCallback(() => {
+    if (!restorePinRef.current) return;
+    restorePinRef.current = false;
+    setRestorePinActive(false);
+  }, []);
+  // 黏底中才貼底（供 FlatList 事件呼叫）
+  const pinToBottomIfRestoring = useCallback(() => {
+    if (restorePinRef.current) flatlistRef.current?.scrollToEnd({ animated: false });
+  }, []);
+  // 保險上限：使用者既不拖曳也不推進時，黏底最多維持這麼久，之後才載入的媒體不再拉動畫面
   useEffect(() => {
-    if (pendingScrollOffset != null) {
+    if (!restorePinActive) return undefined;
+    const t = setTimeout(() => {
+      console.log('還原捲動位置 → 黏底達保險上限，解除，story.len=', storyRef.current.length);
+      releaseRestorePin();
+    }, RESTORE_PIN_MAX_MS);
+    return () => clearTimeout(t);
+  }, [restorePinActive, releaseRestorePin]);
+  useEffect(() => {
+    if (restorePinActive) {
+      if (story !== restoredStoryRef.current) {
+        // 劇情已推進或已換場次 → 解除黏底後直接返回：state 變更會讓本 effect 重跑，由下方一般新增段落
+        // 捲到新的一段（prevStoryLength 仍是還原段數）。若在這裡就排捲動計時器，重跑時的 cleanup 會把它清掉。
+        releaseRestorePin();
+        return undefined;
+      }
       prevStoryLength.current = story.length; // 先對齊，避免還原後誤判為「新增段落」又捲一次
-      // 先貼一次底並啟動穩定計時器：涵蓋「版面已就緒、之後不再有尺寸變化」的情形；
-      // 其餘變化（掛載/媒體載入）由 onContentSizeChange 續貼並重置計時器。
       flatlistRef.current?.scrollToEnd({ animated: false });
-      scheduleRestoreSettle();
-      return () => {
-        if (restoreSettleTimerRef.current) {
-          clearTimeout(restoreSettleTimerRef.current);
-          restoreSettleTimerRef.current = null;
-        }
-      };
+      return undefined;
     }
 
     if (story.length > prevStoryLength.current) {
@@ -1256,7 +1321,8 @@ function StoryScreen({ route }) {
       return () => clearTimeout(t);
     }
     prevStoryLength.current = story.length;
-  }, [story, pendingScrollOffset]);
+    return undefined;
+  }, [story, restorePinActive, releaseRestorePin]);
 
   // 自動播放：開啟後每 autoPlaySeconds 秒推進一段（等同點一下畫面）。
   //  - 尚未開始或剛換到新場次（story 為 null）→ 自動推進到本場次第一段，毋須手動先點一下。
@@ -1503,17 +1569,15 @@ function StoryScreen({ route }) {
               // 即時記錄目前捲動位置，供翻頁即存與離開保底存檔寫入（不還原到舊位置覆蓋當下）
               scrollOffsetRef.current = e.nativeEvent.contentOffset.y;
             }}
-            onContentSizeChange={() => {
-              // 還原釘底：每次內容尺寸變化（虛擬化補掛項目、圖片/影片載入撐高）都重新貼底，
-              // 並重置穩定計時器；高度不再變化即由計時器結束還原。
-              if (pendingScrollOffset != null) {
-                flatlistRef.current?.scrollToEnd({ animated: false });
-                scheduleRestoreSettle();
-              }
-            }}
+            // 還原時一次渲染完重建的段落（一場最多幾十段）：scrollToEnd 依實際量到的高度，
+            // 不用預設首批 10 段＋估算高度——估得比實際矮時，貼底落點會偏上。
+            initialNumToRender={Math.max(10, restoredCountRef.current)}
+            // 黏底中：內容尺寸變化（項目掛載、圖片／影片載入撐高）與清單版面變化都重新貼底
+            onContentSizeChange={pinToBottomIfRestoring}
+            onLayout={pinToBottomIfRestoring}
             onScrollBeginDrag={() => {
-              // 使用者開始拖曳 → 立即解除還原釘底，把捲動主導權還給手勢。
-              if (pendingScrollOffset != null) finishRestore();
+              // 使用者開始拖曳 → 立即解除黏底，把捲動主導權還給手勢。
+              if (restorePinRef.current) releaseRestorePin();
             }}
             onScrollToIndexFailed={({ index, averageItemLength }) => {
               // 夾住到目前資料範圍內，避免用越界索引一再重試而卡死
