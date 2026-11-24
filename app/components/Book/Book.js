@@ -20,7 +20,7 @@ import { toColor, toFontWeight } from '../../config/normalizeStyle';
 import { useGuardedNavigate } from '../../../hooks/useGuardedNavigate';
 import { purchaseStoryWithCoins, getEffectiveRoleLevel, getBookstoreList } from '../../config/userApiClient';
 import { canPreviewAll } from '../../config/roles';
-import { resolveBookOwnership } from '../../services/bookAccessService';
+import { resolveBookOwnership, isRefundedOwnedBook } from '../../services/bookAccessService';
 import { resolveStartReadingParams } from '../../services/startReadingService';
 import { getOrCreateIdempotencyKey, clearIdempotencyKey } from '../../config/idempotencyKeyCache';
 import { useCoins } from '../../store/coinContext';
@@ -173,7 +173,9 @@ function Book(props) {
   // 為什麼非查不可：分章節書的付費保護全靠章節選單的鎖頭，故事頁的「整本上鎖」分支帶
   // !isChapterBook，對「已關閉試閱的章節」不會截斷也不會上鎖。若放行一筆指向已關閉章節的
   // 舊存檔，那一章就會整章免費讀完。
-  // 取不到資料時回 false（保守擋下）：此處守的是付費內容，未知不可放行。
+  // 回傳 true（仍在免費範圍）／false（不在，或試閱已關閉、章節已不存在）／
+  // null（試閱設定查詢失敗，狀態未知）。未知時呼叫端同樣擋下（守的是付費內容），
+  // 但要說「無法確認」而不是「授權已失效」——網路不穩時曾讓試閱讀者突然看到授權失效（1104 審稿）。
   const isSavedSpotStillFree = async (record) => {
     const savedChapterId = record?.chapterId;
     const savedScreen = Number(record?.cachedIndex?.screen);
@@ -195,7 +197,7 @@ function Book(props) {
       return stillFree;
     } catch (e) {
       console.warn('[Book] 試閱設定現況取不到，續讀保守擋下:', e?.message ?? e);
-      return false;
+      return null;
     }
   };
 
@@ -255,9 +257,15 @@ function Book(props) {
         // 權威確認「確實未持有」。此時的判斷依據不是「有沒有買」，而是
         // 「要還原的那個位置，現在還在免費試閱範圍內嗎」——試閱讀者本來就讀得到那一段，
         // 沒有理由被擋下。超出範圍（或該章已關閉試閱）才跳提示回主頁。
-        if (await isSavedSpotStillFree(savedRecord)) {
+        const spotStillFree = await isSavedSpotStillFree(savedRecord);
+        if (spotStillFree === true) {
           console.log('[Book] 未持有但存檔落點仍在試閱範圍內 → 照常還原：', bookId);
           return true;
+        }
+        if (spotStillFree === null) {
+          // 試閱設定查不到：同持有狀態未知的處理——擋下、說明無法確認、留在原頁、不動存檔
+          showAlert(translate('cannotContinueReadingTitle'), translate('bookOwnershipCheckFailed'));
+          return false;
         }
         console.log('[Book] 付費書未持有且落點不在免費範圍 → 擋下並回主頁：', bookId, '有章節:', hasChapter, '已持有清單:', ownedIds);
         // 先明講原因，確認後一律回主頁（分章節／不分章節皆同）：
@@ -398,6 +406,11 @@ function Book(props) {
           text: translate('confirmUnlockButton'),
           onPress: async () => {
             try {
+              // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖，先擋下（見 isRefundedOwnedBook）
+              if (await isRefundedOwnedBook(id)) {
+                showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
+                return;
+              }
               // 獲取或創建 idempotencyKey（如果緩存中存在，使用緩存的；否則創建新的）
               const idempotencyKey = await getOrCreateIdempotencyKey(id);
               
@@ -428,7 +441,8 @@ function Book(props) {
                 
                 showAlert(
                   translate('unlockSuccessTitle'),
-                  translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent || priceCoins }),
+                  // 用 ?? 而非 ||：後端明確回 coinsSpent: 0（沒扣款）時照實顯示 0，不可退回書價
+                  translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent ?? priceCoins }),
                   [
                     {
                       text: translate('startReading'),

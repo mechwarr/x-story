@@ -86,11 +86,15 @@ export const matchesBookLang = (rawLang?: string | null, bookLang?: string | nul
 // 否則不論使用者切到哪個語系，永遠套用同一列（通常是第一筆）的樣式 → 樣式不會隨語系更新。
 // 比對沿用 matchesCurrentStoryLang（已處理簡繁字形／英文描述／語言碼差異）。
 // 找不到相符語系時退回第一筆，避免整組樣式消失。
+// bookLang：書「內」的樣式（故事頁書名／作者、角色名）要跟著書本身的語系挑列，不是 App 語系——
+// 書櫃會列出所有語言的已購書，繁中 App 開英文書時應套用英文那一列（1104 審稿）。
+// 不傳或為空時依 App 語系（介面類參數維持原行為），比對規則同 matchesBookLang。
 export const pickConfigByLang = <T extends { lang?: string | null }>(
-  rows?: T[] | null
+  rows?: T[] | null,
+  bookLang?: string | null
 ): T | undefined => {
   if (!Array.isArray(rows) || rows.length === 0) return undefined;
-  return rows.find((row) => matchesCurrentStoryLang(row?.lang)) ?? rows[0];
+  return rows.find((row) => matchesBookLang(row?.lang, bookLang)) ?? rows[0];
 };
 
 // 金幣數量標籤：英文需依單複數輸出 "1 coin" / "5 coins"，中文則為 "5 金幣 / 5 金币"（無單複數變化）。

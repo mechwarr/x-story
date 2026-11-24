@@ -787,11 +787,11 @@ const styles = StyleSheet.create({
   coin: { width: 16, height: 16, resizeMode: 'contain' },
   balanceText: { color: '#f0ad57', fontWeight: '700' },
 
-  // 操作列（加值 / 查看紀錄）
+  // 操作列（加值 / 查看紀錄）：加值鈕靠近「查看紀錄」，空間留給左側金幣與金幣數（1104 審稿）
   walletRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 6,
   },
   recordsBtn: {
     // 「查看紀錄 / Coin History」永遠以自然寬與設定字級呈現，不參與收縮

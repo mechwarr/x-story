@@ -23,7 +23,7 @@ import { translate, matchesBookLang, coinCountLabel } from '../i18n/i18n';
 import colors from '../config/colors';
 import storage from '../storage/storage';
 import { recordCoinOrderBook } from '../storage/coinOrderBooks';
-import { canAccessChapter } from '../services/bookAccessService';
+import { canAccessChapter, isRefundedOwnedBook } from '../services/bookAccessService';
 import { resolveStartReadingParams } from '../services/startReadingService';
 import useResponsive from '../hook/useResponsive';
 import { toAlertTextStyle } from '../config/foolproofStyle';
@@ -135,6 +135,11 @@ const ChapterItem = (props) => {
           text: translate('confirmUnlockButton'),
           onPress: async () => {
             try {
+              // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖，先擋下（見 isRefundedOwnedBook）
+              if (await isRefundedOwnedBook(storyId)) {
+                showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
+                return;
+              }
               const idempotencyKey = await getOrCreateIdempotencyKey(storyId);
               const result = await purchaseStoryWithCoins({
                 storyListId: storyId,
@@ -150,7 +155,8 @@ const ChapterItem = (props) => {
                 setShowPurchaseModal(false);
                 showAlert(
                   translate('unlockSuccessTitle'),
-                  translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent || priceCoins }),
+                  // 用 ?? 而非 ||：後端明確回 coinsSpent: 0（沒扣款）時照實顯示 0，不可退回書價
+                  translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent ?? priceCoins }),
                   [
                     {
                       text: translate('startReading'),

@@ -93,7 +93,7 @@ function ContinueScreen() {
   return (
     <Screen>
       <AppHeader />
-      <Content>
+      <Content style={styles.fill}>
         <View style={styles.books}>
           {isEmpty(continueStories) ? (
             <AppText style={styles.noBooks}>{translate('noBooksViewed')}</AppText>
@@ -102,6 +102,7 @@ function ContinueScreen() {
               data={continueStories}
               keyExtractor={(item) => item?.storyId?.toString()}
               numColumns={2}
+              contentContainerStyle={styles.listContent}
               renderItem={({ item }) => <Book {...item} showIcon={true} />}
             />
           )}
@@ -112,9 +113,14 @@ function ContinueScreen() {
 }
 
 const styles = StyleSheet.create({
+  // Content 與書籍區撐滿剩餘高度，FlatList 才會被限制在畫面內、捲得到最後一排
+  fill: { flex: 1 },
   books: {
+    flex: 1,
     alignItems: 'flex-start',
   },
+  // 最後一排書名下方留白，捲到底時不貼齊畫面底緣
+  listContent: { paddingBottom: 24 },
   noBooks: {
     color: colors.white,
     fontSize: 20,

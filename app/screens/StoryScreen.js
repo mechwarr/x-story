@@ -33,7 +33,12 @@ import { canSwitchScreening, canPreviewAll } from '../config/roles';
 import { getOrCreateIdempotencyKey, clearIdempotencyKey } from '../config/idempotencyKeyCache';
 import { useCoins } from '../store/coinContext';
 import { translate, matchesBookLang, getCurrentLang, pickConfigByLang, coinCountLabel } from '../i18n/i18n';
-import { syncPurchasedStoryIds, resolveBookOwnership, canAccessChapter } from '../services/bookAccessService';
+import {
+  syncPurchasedStoryIds,
+  resolveBookOwnership,
+  canAccessChapter,
+  isRefundedOwnedBook,
+} from '../services/bookAccessService';
 import mediaPlayer from '../services/mediaPlayer';
 import useResponsive from '../hook/useResponsive';
 import { sortChaptersByOrder, sortScreeningsByOrder } from '../utils/chapterOrder';
@@ -964,6 +969,11 @@ function StoryScreen({ route }) {
           text: translate('confirmUnlockButton'),
           onPress: async () => {
             try {
+              // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖，先擋下（見 isRefundedOwnedBook）
+              if (await isRefundedOwnedBook(storyId)) {
+                showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
+                return;
+              }
               const idempotencyKey = await getOrCreateIdempotencyKey(storyId);
               const result = await purchaseStoryWithCoins({
                 storyListId: storyId,
@@ -980,7 +990,8 @@ function StoryScreen({ route }) {
                 setShowPurchaseOverlay(false);
                 showAlert(
                   translate('unlockSuccessTitle'),
-                  translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent || priceCoins }),
+                  // 用 ?? 而非 ||：後端明確回 coinsSpent: 0（沒扣款）時照實顯示 0，不可退回書價
+                  translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent ?? priceCoins }),
                   [
                     {
                       text: translate('startReading'),
@@ -1423,10 +1434,12 @@ function StoryScreen({ route }) {
           (r) => Number(r?.storyid) === Number(storyId) && matchesBookLang(r?.lang, storyData?.lang)
         );
 
-        // 依目前語系挑出相符的 setup-story-list / setup-story-role 參數列
-        // （取代固定 data[0]），讓書名／作者／角色名樣式隨語系更新。
+        // 挑出相符語系的 setup-story-list / setup-story-role 參數列（取代固定 data[0]）。
+        // 書名／作者／角色名是書內樣式，依「書本身的語系」挑（storyData.lang），不是 App 語系：
+        // 繁中 App 從書櫃開英文書時，應套英文那一列設定的字級（1104 審稿）。書沒有 lang 時退回 App 語系。
+        // 角色簡介彈窗（roleFoolproofConf）含介面字樣，維持依 App 語系。
         setQueryInfo({
-          config: pickConfigByLang(config?.data) ?? {},
+          config: pickConfigByLang(config?.data, storyData?.lang) ?? {},
           screenings: screeningsList,
           // 未截斷前的原始場次數：供「本章播畢」判斷試閱是否真的被 read_range_end 截斷
           // （screenings.length < screeningsTotal 代表後面還有被鎖的本章劇情），
@@ -1434,7 +1447,7 @@ function StoryScreen({ route }) {
           screeningsTotal: rawScreenings.length,
           role: roleList,
           imageUrl: domain + screenData?.bg_view,
-          roleConf: pickConfigByLang(roleConf?.data) ?? {},
+          roleConf: pickConfigByLang(roleConf?.data, storyData?.lang) ?? {},
           roleFoolproofConf: pickConfigByLang(roleFoolproofConf?.data) ?? {},
         });
 

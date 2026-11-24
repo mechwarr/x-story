@@ -189,16 +189,11 @@ export default function RegisterScreen(props) {
           />
         </TouchableOpacity>
 
-        {/* 底部登入文字 */}
+        {/* 底部登入文字：三語同字級，與登入頁「註冊帳號」連結（LoginScreen linkUnderlineOrangeText）一致 */}
         <View style={styles.bottomRow}>
-          <Text style={[styles.bottomText, isEn && { fontSize: 18 }]}>{translate("alreadyHaveAccount")}</Text>
+          <Text style={styles.bottomText}>{translate("alreadyHaveAccount")}</Text>
           <TouchableOpacity onPress={handleCancel} activeOpacity={0.7}>
-            <Text
-              style={[
-                styles.loginLink,
-                isEn && { fontSize: 18 },
-              ]}
-            >
+            <Text style={styles.loginLink}>
               {translate("signIn")}
             </Text>
           </TouchableOpacity>
@@ -270,11 +265,11 @@ const styles = StyleSheet.create({
   },
   bottomText: {
     color: "#ffffff",
-    fontSize: 21,
+    fontSize: 18,
   },
   loginLink: {
     color: "#f0ad57",
-    fontSize: 21,
+    fontSize: 18,
     marginLeft: 5,
     textDecorationLine: "underline",
   },

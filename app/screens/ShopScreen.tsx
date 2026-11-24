@@ -352,11 +352,14 @@ export default function ShopScreen() {
 
       // 原始錯誤只留 console；彈窗一律顯示內建翻譯（useIAP 內的錯誤回呼已各自提示，這裡是最後保底）
       console.error('[ShopScreen] 購買失敗:', msg);
-      showAlert(translate('purchaseFailedTitle'), translate('purchaseErrorGeneric'));
+      // 與 useIAP 的失敗彈窗同一說法（1104 審稿：購買失敗一律顯示「交易驗證失敗」）
+      showAlert(translate('iapUnconfirmedChargeTitle'), translate('iapUnconfirmedChargeMessage'));
     }
   };
 
-  const { isTablet, maxContentWidth, horizontalPadding } = useResponsive();
+  const { isTablet, maxContentWidth, horizontalPadding, ms } = useResponsive();
+  // 餘額金幣圖示與首頁頂欄（AppHeader coinIconSize）同尺寸
+  const balanceCoinSize = ms(20);
 
   // 沒有任何可顯示的商品：不畫完整版面（標題、餘額、診斷文字），改用共用「沒有資料」整頁狀態。
   // 不論原因（後端取不到金幣包／商店連不上或查不到價格／兩邊正常但合併後 0 筆），
@@ -384,7 +387,7 @@ export default function ShopScreen() {
       <View style={[styles.headerRow, { paddingTop: 12, paddingBottom: 32 }]}>
         <Text style={styles.title}>{translate('shopTitle')}</Text>
         <View style={styles.balanceBox}>
-          <Image style={styles.coin} source={require('../../assets/coin.png')} />
+          <Image style={{ width: balanceCoinSize, height: balanceCoinSize }} source={require('../../assets/coin.png')} />
           <Text style={styles.balanceText}>{coins}</Text>
         </View>
       </View>
@@ -432,9 +435,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   title: { color: '#e7eef6', fontWeight: '700', fontSize: 18 },
-  balanceBox: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  coin: { width: 18, height: 18 },
-  // 字級與首頁頂欄餘額（AppHeader coinText）一致
+  // 圖示尺寸（render 帶入 ms(20)）、間距 4、字級皆與首頁頂欄餘額（AppHeader coinRow）一致
+  balanceBox: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   balanceText: { color: "#f0ad57", fontWeight: '700', fontSize: 16 },
 
   list: { paddingHorizontal: LIST_PADDING_HORIZONTAL, paddingBottom: 24, gap: 16 },

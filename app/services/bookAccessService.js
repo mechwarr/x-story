@@ -157,6 +157,22 @@ async function dropLocalPurchasedId(storyId) {
 }
 
 /**
+ * 金幣購書前的防呆：這本書是否「擁有權還在、但已被 CMS 標註為已退款」。
+ * CMS 書單「移除」不收回擁有權，此時重新購買，後端會回成功卻不扣款，也不會產生新的購書流水，
+ * 已退款標註仍在 → 書櫃照樣隱藏、續讀照樣擋下，使用者看到「解鎖成功」卻什麼都沒解開（1104 審稿）。
+ * 後端改為真正撤銷擁有權之前，購買入口先以此擋下並請使用者聯絡客服；撤銷後持有清單不再含此書，
+ * 本函式自然回 false，不需移除。
+ * 只查一次權威清單（不像 resolveBookOwnership 對「未持有」再確認）：一般首次購買不必多等一次請求。
+ * 任何資料取不到時回 false（不擋，購買本身由後端把關）。
+ */
+export async function isRefundedOwnedBook(storyId) {
+  const id = normalizeStoryId(storyId);
+  const result = await resolveOwnedStoryIds();
+  if (!result.authoritative || !result.ids.includes(id)) return false;
+  return (await isRefundedBook(id, result.items)) === true;
+}
+
+/**
  * 確認「單一本書」的持有狀態（閱讀閘門用）。權威結果為「未持有」時再查一次才採信：
  * 「未持有」會把付費用戶擋在門外（跳授權失效、閱讀中上鎖），代價遠高於多一次請求，
  * 故排除後端剛寫入／短暫不一致造成的單次誤判。

@@ -674,6 +674,11 @@
         "zh-CN": "解锁",
         "en": "Unlock"
     },
+    "bookRefundedRepurchaseBlocked": {
+        "zh-TW": "此故事已退款，\n暫時無法重新解鎖，請聯絡客服",
+        "zh-CN": "此故事已退款，\n暂时无法重新解锁，请联系客服",
+        "en": "This story has been refunded and can't be unlocked again right now.\nPlease contact us."
+    },
     "coinHistory": {
         "zh-TW": "金幣紀錄",
         "zh-CN": "金币记录",

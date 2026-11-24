@@ -112,14 +112,16 @@ const ChapterScreen = () => {
         const storyConfig = await axios.get(
           url + `api/v1/admin/setup-story-list`
         );
-        // 依目前 App 語系挑出相符的那一筆參數（取代原本寫死的 data[0]/data[1]），
+        // 依語系挑出相符的那一筆參數（取代原本寫死的 data[0]/data[1]），
         // 否則切換語系後樣式仍套用固定第一筆、不會跟著語系更新。
+        // 書名／作者樣式（setup-story-list）是書內樣式，依書本身的語系挑（同 StoryScreen）；
+        // 其餘為章節頁介面參數，依 App 語系。
         setQueryInfo({
           // 依後端 order（"01"、"02"…）由小到大；API 原序是 id 遞增、與 order 無關。
           listData: sortChaptersByOrder(chapterList?.data),
           toastConfig: pickConfigByLang(toastConfig?.data) ?? {},
           uiConfig: pickConfigByLang(uiConfig?.data) ?? {},
-          storyConfig: pickConfigByLang(storyConfig?.data) ?? {},
+          storyConfig: pickConfigByLang(storyConfig?.data, storyData?.lang) ?? {},
           config: pickConfigByLang(UIConfig?.data) ?? {},
         });
         // if (response?.data && Array.isArray(response.data)) {

@@ -4,14 +4,16 @@
 // 文字刻意沿用 RN 預設排版（與登入鍵等其他按鈕相同），不加 includeFontPadding:false /
 // lineHeight / numberOfLines：Android 的字型留白是用來容納中文等後備字型的字形，
 // 拿掉或改由 lineHeight 控制高度時，部分機型中文字底部會被文字框切掉。
-// 垂直置中交給外框的 alignItems / justifyContent；外框只設下限，文字較寬或系統字級放大時依內容撐開。
+// 垂直置中交給外框的 alignItems / justifyContent；外框只設高度下限，文字較寬或系統字級放大時依內容撐開。
+//
+// 寬度不設下限、依文字自然寬（1104 審稿：最小寬 76 讓「加值」左右各空一大截，按鈕看起來變長、
+// 擠到金幣數）。左右內距 12 下，「加值」約 58、「Refill」約 64，兩語系寬度仍相近。
 import React from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import useResponsive from '../hook/useResponsive';
 import { translate } from '../i18n/i18n';
 import { walletActionFontSize } from '../utils/walletFont';
 
-const MIN_WIDTH = 76;
 const MIN_HEIGHT = 38;
 
 type Props = {
@@ -23,7 +25,7 @@ export default function WalletChargeButton({ onPress }: Props) {
 
   return (
     <Pressable
-      style={[styles.button, { minWidth: ms(MIN_WIDTH), minHeight: ms(MIN_HEIGHT) }]}
+      style={[styles.button, { minHeight: ms(MIN_HEIGHT) }]}
       onPress={onPress}
     >
       <Text style={[styles.text, { fontSize: walletActionFontSize(ms) }]}>

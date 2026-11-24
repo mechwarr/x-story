@@ -243,7 +243,10 @@ export function useIAP(): UseIAPReturn {
         });
         return;
       }
-      showAlert(translate('purchaseFailedTitle'), translate('purchaseErrorGeneric'));
+      // 其餘失敗（商店連線、商品無法購買等，多半在扣款前）也用同一組「交易驗證失敗」文案：
+      // 1104 審稿要求購買失敗統一說法。內文是條件句（若已扣款…），未扣款時也不會誤導；
+      // 這裡沒有交易編號，不附編號那一行。
+      showAlert(translate('iapUnconfirmedChargeTitle'), translate('iapUnconfirmedChargeMessage'));
     };
 
     try {

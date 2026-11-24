@@ -4,7 +4,7 @@
 
 import { getCurrentLang } from '../i18n/i18n';
 
-/** 三語同字級；Refill 與「加值」都放得進 WalletChargeButton 的最小外框 */
+/** 三語同字級；WalletChargeButton 依文字自然寬，Refill 與「加值」外框寬度相近 */
 const WALLET_FONT_SIZE = 17;
 
 /**
