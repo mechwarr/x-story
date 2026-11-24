@@ -618,7 +618,7 @@ class IAPService {
       
       console.log('[iapService] ✓ 成功獲取商品數量:', products.length);
       logSection('iapService Raw Products Snapshot', () => {
-        logProductsSnapshot('rawProducts', products as Array<Record<string, unknown>>);
+        logProductsSnapshot('rawProducts', products);
       });
 
       // 比對「請求的 skus」與「回傳的有效商品」→ 未出現在回傳裡的即為無效 ID（等同 StoreKit response.invalidProductIdentifiers）
@@ -847,7 +847,7 @@ class IAPService {
       
       console.log('[iapService] 過濾後的商品數量:', filteredProducts.length);
       logSection('iapService Filtered Products Snapshot', () => {
-        logProductsSnapshot('filteredProducts', filteredProducts as Array<Record<string, unknown>>);
+        logProductsSnapshot('filteredProducts', filteredProducts);
       });
       if (filteredProducts.length !== products.length) {
         console.warn('[iapService] ⚠️ 過濾掉了一些商品，原始數量:', products.length);

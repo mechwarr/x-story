@@ -48,7 +48,9 @@ export function logSection(title: string, builder: () => void) {
 
 export function logProductsSnapshot(
   title: string,
-  products: Array<Record<string, unknown>>,
+  // 接受任何物件陣列（商店的 Product／ProductSubscription 沒有字串索引簽章，
+  // 呼叫端轉成 Record 會被 TS 判為不相容），欄位在這裡逐一以 Record 讀取。
+  products: readonly object[],
 ) {
   console.log(`${TAG} ${title} (count=${products.length})`);
   if (products.length === 0) {
@@ -56,7 +58,8 @@ export function logProductsSnapshot(
     return;
   }
 
-  products.forEach((product, index) => {
+  products.forEach((item, index) => {
+    const product = item as Record<string, unknown>;
     const id = (product.productId ?? product.id ?? '').toString();
     const titleText = (product.title ?? '').toString();
     const displayPrice = (product.displayPrice ?? '').toString();
