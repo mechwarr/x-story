@@ -58,6 +58,17 @@ const FIELD_HEIGHT = 50;
 const FIELD_PADDING_H = 20;
 
 /**
+ * 「加值 + 查看紀錄」按鈕組的最小寬度＝英文版「Refill + Coin History」的自然寬
+ * （iPhone 實測：Refill 鈕約 64 ＋ 間距 6 ＋ Coin History 約 83）。
+ *
+ * 餘額列整列靠右，按鈕組越窄，金幣與金幣數就被推得越靠右。中文「加值／查看紀錄」比英文窄約 30，
+ * 金幣餘額明顯偏到標題右側；三語都保留英文版的寬度，金幣與金幣數就落在和英文版相同的位置。
+ * 按鈕仍靠右且彼此相鄰（1104 審稿：加值鈕靠近查看紀錄），多出的空間留在金幣數與加值鈕之間。
+ * 改動錢包字級（utils/walletFont）或加值鈕內距時，這個值要跟著重新量。
+ */
+const WALLET_ACTIONS_MIN_WIDTH = 154;
+
+/**
  * 尚未設定生日時，日期滾輪的起始定位。
  * 不用「今天」或某個實際生日（原為 1995/8/5），避免看起來像已經幫使用者填好值。
  */
@@ -479,13 +490,14 @@ export default function ProfileScreen() {
               <Text style={[styles.title, { fontSize: titleFontSize }]}>{translate('profileMyInfoTitle')}</Text>
 
               {/* 餘額 + 操作列：iOS / Android 一致，皆為單行 —— 金幣 icon + 金額 後方
-                  平行排列「加值」「查看紀錄」，不換行、不堆疊到下方 */}
+                  平行排列「加值」「查看紀錄」，不換行、不堆疊到下方。
+                  按鈕組三語都至少佔英文版的寬度，金幣餘額才不會因中文按鈕較窄而偏右 */}
               <View style={styles.balanceActionsRow}>
                 <View style={styles.balanceBox}>
                   <Image style={[styles.coin, { width: coinIconSmall, height: coinIconSmall }]} source={require('../../assets/coin.png')} />
                   <Text style={[styles.balanceText, { fontSize: bodyFontSize }]} numberOfLines={1}>{coins}</Text>
                 </View>
-                <View style={[styles.walletRow, styles.walletRowRight]}>
+                <View style={[styles.walletRow, styles.walletRowRight, { minWidth: ms(WALLET_ACTIONS_MIN_WIDTH) }]}>
                   <WalletChargeButton onPress={() => navigation.navigate(routes.PURCHASE as never)} />
                   <Pressable style={styles.recordsBtn} onPress={() => navigation.navigate(routes.HISTORY as never)}>
                     {/* 刻意不加 adjustsFontSizeToFit：此文字一律以設定字級呈現，
