@@ -7,6 +7,7 @@ import colors from '../../config/colors';
 import apiclient  from '../../config/apiClient';
 import mediaPlayer from '../../services/mediaPlayer';
 import useResponsive from '../../hook/useResponsive';
+import { useAlertsOverModal } from '../CustomAlert';
 
 const screenWidth = Dimensions.get('window').width;
 // 取得原片實際比例前的預設值（16:9），避免 aspectRatio 為 0 造成高度塌陷。
@@ -28,6 +29,8 @@ function ChatVideoArea({ videoMsg }) {
   const fsVideo = useRef(null);
   const [aspectRatio, setAspectRatio] = useState(DEFAULT_ASPECT_RATIO);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // 全螢幕影片期間跳出的全域 Alert（如登入過期），iOS 上改用原生 Alert（見 CustomAlert useAlertsOverModal）
+  useAlertsOverModal(isFullscreen);
   const [duration, setDuration] = useState(0);
   const [position, setPosition] = useState(0);
   // 拖曳中：暫停以 status 回寫進度，避免拇指與播放位置互相拉扯跳動。

@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { translate, getCurrentLang } from '../i18n/i18n';
 import useResponsive from '../hook/useResponsive';
 import WheelPicker, { type WheelItem } from './WheelPicker';
+import { useAlertsOverModal } from './CustomAlert';
 import { BIRTHDAY_YEAR_SPAN } from '../utils/birthday';
 
 /** 年份下限（沒給 minimumDate 時，往前推的年數）；與生日有效性判定共用，見 utils/birthday */
@@ -54,6 +55,8 @@ export default function DatePickerSheet({
   onCancel,
   onConfirm,
 }: Props) {
+  // 開著時 iOS 的 showAlert 改用原生 Alert（自訂 Alert 疊不上 Modal，見 CustomAlert useAlertsOverModal）
+  useAlertsOverModal(visible);
   const insets = useSafeAreaInsets();
   const { ms } = useResponsive();
   const isEn = getCurrentLang() === 'en';

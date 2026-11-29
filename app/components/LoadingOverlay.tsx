@@ -1,9 +1,12 @@
 import React from "react";
 import { ActivityIndicator, StyleSheet, Text, View, Modal } from "react-native";
 import { useLoading } from "../screens/LoadingContext";
+import { useAlertsOverModal } from "./CustomAlert";
 
 export function LoadingOverlay() {
   const { isLoading } = useLoading();
+  // 載入中遮罩開著時（如 token 刷新）跳出的 Alert，iOS 上改用原生 Alert 才疊得上去（見 CustomAlert useAlertsOverModal）
+  useAlertsOverModal(isLoading);
 
   return (
     <Modal visible={isLoading} transparent animationType="fade" statusBarTranslucent>

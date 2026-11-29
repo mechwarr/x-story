@@ -12,7 +12,7 @@ import {
   Image,
   AppState,
 } from 'react-native';
-import { showAlert } from "../components/CustomAlert";
+import { showAlert, useAlertsOverModal } from "../components/CustomAlert";
 import axios from 'axios';
 import colors from '../config/colors';
 import routes from '../navigations/routes';
@@ -248,6 +248,8 @@ function StoryScreen({ route }) {
   // 收起時不清「待購買後跳轉」目標（買成後要用），沒買成由 handlePurchaseStory 自己清。
   const { closeThen: closePurchaseOverlayThen, onDismiss: onPurchaseOverlayDismiss } =
     useCloseModalThen(setShowPurchaseOverlay);
+  // 解鎖列開著時若有其他 Alert（如全域登入過期），iOS 上改用原生 Alert（見 CustomAlert useAlertsOverModal）
+  useAlertsOverModal(showPurchaseOverlay);
   const [isBookPurchased, setIsBookPurchased] = useState(false);
   // 伺服器確認「未持有」（權威清單查得到、且再確認仍不含此書）。與 isBookPurchased=false 不同：
   // 後者也涵蓋「狀態未知、本機快取又沒有這本」（例如離線且書是在別台裝置買的）。

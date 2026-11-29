@@ -7,7 +7,7 @@ import {
   Modal,
   Text,
 } from 'react-native';
-import { showAlert } from "./CustomAlert";
+import { showAlert, useAlertsOverModal } from "./CustomAlert";
 import React, { useState, useCallback } from 'react';
 import AppText from './AppText';
 import routes from '../navigations/routes';
@@ -87,6 +87,8 @@ const ChapterItem = (props) => {
   // 按「解鎖」先收起解鎖列再跳確認視窗（iOS 兩個 Modal 疊不上去，見 useCloseModalThen）
   const { closeThen: closePurchaseModalThen, onDismiss: onPurchaseModalDismiss } =
     useCloseModalThen(setShowPurchaseModal);
+  // 解鎖列開著時若有其他 Alert（如全域登入過期），iOS 上改用原生 Alert（見 CustomAlert useAlertsOverModal）
+  useAlertsOverModal(showPurchaseModal);
 
   const navigateToStory = useCallback(() => {
     navigation.navigate(routes.STORY, {

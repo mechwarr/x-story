@@ -48,6 +48,55 @@ type AlertConfig = {
 // host 掛載後填入；未掛載前以原生 Alert 兜底，避免提示遺失。
 let enqueue: ((config: AlertConfig) => void) | null = null;
 
+// ── iOS：自訂 Alert 疊不上其他 RN Modal ─────────────────────────────
+// CustomAlertHost 是掛在根層的 Modal。iOS 上另一個 RN Modal（解鎖列、刪除帳號、忘記密碼、
+// 載入中遮罩、全螢幕影片…）開著時，它 present 不上去：畫面看不到，但 host 已把它當成「顯示中」，
+// 之後所有 Alert 都排在它後面，整個畫面像卡死（只能重開 App）。Android 的 Modal 是 Dialog、可以疊。
+// 兩層防護：
+//  1. useAlertsOverModal(visible)：自己的 Modal 開著時登記一下，這段期間 iOS 的 showAlert 直接用
+//     原生 Alert（從最上層的畫面 present，疊得上去），立即顯示。
+//  2. 保險：iOS 上自訂 Alert 送出後 ALERT_SHOW_TIMEOUT_MS 內沒收到 onShow（沒顯示成功），
+//     改用原生 Alert 補顯示、並讓佇列繼續——涵蓋沒登記的 Modal 與「遮罩剛收、Alert 就跳」的時間差。
+// 原生 Alert 沒有防呆視窗參數表的字樣，只用在上述情況。
+let visibleModalCount = 0;
+const ALERT_SHOW_TIMEOUT_MS = 1200;
+
+/** 自己的 RN Modal 可見期間呼叫：讓這段期間的 showAlert 在 iOS 上改用原生 Alert（見上方說明）。 */
+export function useAlertsOverModal(visible: boolean): void {
+  useEffect(() => {
+    if (!visible) return undefined;
+    visibleModalCount += 1;
+    return () => {
+      visibleModalCount -= 1;
+    };
+  }, [visible]);
+}
+
+/** 以原生 Alert 顯示；任一按鈕（或 Android 點外部關閉）結束後呼叫 onClosed。 */
+function presentNativeAlert(config: AlertConfig, onClosed?: () => void): void {
+  RNAlert.alert(
+    config.title ?? '',
+    config.message,
+    config.buttons.map((btn) => ({
+      text: btn.text ?? 'OK',
+      style: btn.style,
+      onPress: () => {
+        btn.onPress?.();
+        onClosed?.();
+      },
+    })),
+    {
+      cancelable: config.options?.cancelable !== false,
+      // Android 點外部關閉：與自訂 Alert 的 handleBackdrop 相同，視同按取消
+      onDismiss: () => {
+        config.buttons.find((b) => b.style === 'cancel')?.onPress?.();
+        config.options?.onDismiss?.();
+        onClosed?.();
+      },
+    }
+  );
+}
+
 /**
  * 與 React Native Alert.alert 相同簽名的替代品，改用自訂 Modal 呈現。
  */
@@ -65,6 +114,11 @@ export function showAlert(
     options,
     textStyles,
   };
+  if (Platform.OS === 'ios' && visibleModalCount > 0) {
+    // 有 Modal 開著：自訂 Alert 疊不上去，直接用原生 Alert（見 useAlertsOverModal）
+    presentNativeAlert(config);
+    return;
+  }
   if (enqueue) {
     enqueue(config);
   } else {
@@ -76,13 +130,17 @@ export function showAlert(
 export function CustomAlertHost(): React.ReactElement | null {
   const [current, setCurrent] = useState<AlertConfig | null>(null);
   const queueRef = useRef<AlertConfig[]>([]);
+  // 目前這則自訂 Alert 是否已真的顯示（Modal onShow）；保險機制據此判斷要不要改用原生 Alert
+  const shownRef = useRef(false);
+  // 改用原生 Alert 顯示中：新的 Alert 先排隊，等它關掉再接著顯示
+  const nativeActiveRef = useRef(false);
   const { ms } = useResponsive();
 
   useEffect(() => {
     // 用 functional update 取最新狀態，避免閉包讀到舊的 current。
     enqueue = (config: AlertConfig) => {
       setCurrent((cur) => {
-        if (cur) {
+        if (cur || nativeActiveRef.current) {
           queueRef.current.push(config);
           return cur;
         }
@@ -98,6 +156,24 @@ export function CustomAlertHost(): React.ReactElement | null {
     const next = queueRef.current.shift() ?? null;
     setCurrent(next);
   };
+
+  // 保險（iOS）：送出後一段時間仍沒 onShow → 多半被其他 Modal 擋住，改用原生 Alert 顯示同一則
+  useEffect(() => {
+    if (!current || Platform.OS !== 'ios') return undefined;
+    shownRef.current = false;
+    const config = current;
+    const timer = setTimeout(() => {
+      if (shownRef.current) return;
+      console.warn('[CustomAlert] 自訂 Alert 未能顯示（多半被其他 Modal 擋住），改用原生 Alert：', config.title);
+      nativeActiveRef.current = true;
+      setCurrent(null);
+      presentNativeAlert(config, () => {
+        nativeActiveRef.current = false;
+        setTimeout(showNext, 180);
+      });
+    }, ALERT_SHOW_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [current]);
 
   const handleButton = (btn: AlertButton) => {
     setCurrent(null);
@@ -158,6 +234,9 @@ export function CustomAlertHost(): React.ReactElement | null {
       animationType="fade"
       statusBarTranslucent
       onRequestClose={handleBackdrop}
+      onShow={() => {
+        shownRef.current = true;
+      }}
     >
       <Pressable style={styles.overlay} onPress={handleBackdrop}>
         <Pressable style={[styles.card, { maxWidth: ms(340) }]} onPress={(e) => e.stopPropagation()}>

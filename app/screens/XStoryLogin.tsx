@@ -8,7 +8,7 @@ import {
     Image,
     Modal,
 } from "react-native";
-import { showAlert } from "../components/CustomAlert";
+import { showAlert, useAlertsOverModal } from "../components/CustomAlert";
 import { XStoryForgetPassword } from "./XStoryForgetPassword";
 import { translate } from "../i18n/i18n";
 import { loginWithXStory, LoginTokenResult } from "../config/authApiClient";
@@ -29,6 +29,8 @@ export function XStoryLogin({ onLoginSuccess, onCancel }: Props) {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [showForgetPassword, setShowForgetPassword] = useState(false);
+    // 忘記密碼頁是 Modal，裡面的格式錯誤／寄信結果提示在 iOS 上改用原生 Alert，否則看不到且卡住後續提示
+    useAlertsOverModal(showForgetPassword);
     const [showPassword, setShowPassword] = useState(false);
     const { isTablet, maxContentWidth } = useResponsive();
 

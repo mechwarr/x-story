@@ -14,7 +14,7 @@ import {
   KeyboardAvoidingView,
   useWindowDimensions,
 } from 'react-native';
-import { showAlert } from "../components/CustomAlert";
+import { showAlert, useAlertsOverModal } from "../components/CustomAlert";
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import routes from '../navigations/routes';
@@ -127,6 +127,10 @@ export default function ProfileScreen() {
   const [showDeleteModal, setShowDeleteModal] = useState<boolean>(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState<string>('');
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  // 刪除帳號確認窗開著時的輸入錯誤／刪除失敗提示，iOS 上改用原生 Alert，否則看不到且畫面卡住
+  //（自訂 Alert 疊不上 Modal，見 CustomAlert useAlertsOverModal）；性別選單同理
+  useAlertsOverModal(showDeleteModal);
+  useAlertsOverModal(showGenderPicker);
   /** 個人資料未完成（生日或性別任一缺）時，顯示「完成並領取」任務獎勵按鈕；
    *  生日與性別皆齊全 → 視為已完成，顯示「更新個人資訊」 */
   const [showCompleteProfileClaimCta, setShowCompleteProfileClaimCta] = useState<boolean>(false);
