@@ -251,6 +251,8 @@ function StoryScreen({ route }) {
   // 自動播放看門狗：記錄「已成功載入內容的場次 index」。轉場後 index.screen 前進、但新場次內容
   // 尚未載入完成時，loadedScreenRef 會落後於 index.screen——即「正在等待內容」的空窗狀態。
   const loadedScreenRef = useRef(null);
+  // 上一次載入內容時的場次清單／場次／重試次數：三者都沒變就不重抓（見 fetchStories）。
+  const fetchedContentKeyRef = useRef(null);
   // 撞看門狗時遞增，作為 fetchStories effect 的額外依賴 → 強制重抓當前場次內容（重試轉場抓取）。
   const [autoRetryTick, setAutoRetryTick] = useState(0);
   const { coins, refreshCoins } = useCoins();
@@ -428,6 +430,10 @@ function StoryScreen({ route }) {
   // 本章已結束 / 已換章（這些流程會 deleteStory('continueStory')）→ 設為 true，
   // 避免「離開畫面 / 進背景」的保底存檔把剛刪掉的進度又寫回去。
   const skipPersistRef = useRef(false);
+  // 收費範圍的既有進度：未持有、場次被試閱截斷，而本書的繼續觀看紀錄（同章）落在可讀場次之外
+  //（多半是曾持有後被收回，進度停在付費場次）。這次的試閱閱讀一律不覆寫它（skipPersistRef），
+  // 解鎖後「開始閱讀」直接接回這筆，不改落第一個付費場次開頭。由 fetchData 判定，存放該筆紀錄。
+  const paidProgressRef = useRef(null);
   // story 的鏡像 ref：讓存檔（含保底存檔）能讀到最新「造訪路徑」而不受 setState 非同步影響。
   const storyRef = useRef([]);
 
@@ -765,6 +771,18 @@ function StoryScreen({ route }) {
         const screenings = Array.isArray(queryInfo.screenings) ? queryInfo.screenings : [];
         const _id = screenings[index.screen]?.id;
         if (_id) {
+          // 本場次內容已載入、場次清單也沒換，只是持有／預覽狀態變了（閱讀中被收回書單、場次中途解鎖）
+          // → 不重抓。重抓會 setStory([])，把已讀的劇情清到只剩當下這句，存檔的造訪路徑跟著變短，
+          // 解鎖後「開始閱讀」接回時上面的劇情就不見了。看門狗重試（autoRetryTick 變動）照常重抓。
+          const prevKey = fetchedContentKeyRef.current;
+          if (
+            prevKey &&
+            prevKey.screenings === screenings &&
+            prevKey.screen === index.screen &&
+            prevKey.tick === autoRetryTick
+          ) {
+            return;
+          }
           const content = await axios.get(apiclient.currentBaseUrl() + `api/v1/admin/content/${storyId}/${chapterId}/${_id}`
           );
           if (content?.data?.length) {
@@ -788,6 +806,7 @@ function StoryScreen({ route }) {
               imageUrl: domain + screenings[index.screen]?.bg_view,
             }));
             loadedScreenRef.current = index.screen; // 標記本場次內容已就緒（供自動播放看門狗判斷）
+            fetchedContentKeyRef.current = { screenings, screen: index.screen, tick: autoRetryTick };
             setStory([]); // 先清空舊資料
           }
         } else if (screenings.length > 0 && index.screen >= screenings.length) {
@@ -1045,6 +1064,21 @@ function StoryScreen({ route }) {
                     {
                       text: translate('startReading'),
                       onPress: async () => {
+                        // 收費範圍有既有進度（見 paidProgressRef）→ 接回那筆，優先於畫面當下位置與選項跳轉：
+                        // 這次只是為了解鎖重讀試閱，真正讀到的地方是那筆紀錄。紀錄本身未被覆寫，直接重掛即可。
+                        const paidProgress = paidProgressRef.current;
+                        if (paidProgress) {
+                          pendingJumpRef.current = null;
+                          skipPersistRef.current = true;
+                          console.log('[startReading] 接回收費範圍的既有進度 →', paidProgress.cachedIndex);
+                          rawNavigation.replace(routes.STORY, {
+                            ...paidProgress,
+                            storyData: storyData ?? paidProgress.storyData,
+                            name,
+                            author,
+                          });
+                          return;
+                        }
                         // 若購買是由選項跳轉被擋下觸發的 → 接續到原本要去的章節/場次/對話。
                         if (pendingJumpRef.current) {
                           const jump = pendingJumpRef.current;
@@ -1460,6 +1494,26 @@ function StoryScreen({ route }) {
             '[StoryScreen] 存檔落點超出目前可讀場次（存檔 screen=', savedScreen,
             '、可讀場次數=', screeningsList.length, '）→ 本次不覆寫繼續觀看進度'
           );
+        }
+        // 收費範圍的既有進度（見 paidProgressRef）：讀「已存的紀錄」而非 cachedIndex——
+        // 未持有者要解鎖，只能從頭讀試閱（繼續觀看被 canContinueOwned 擋下），此時沒有 cachedIndex，
+        // 若照常翻頁即存，點第一下就把付費場次的進度蓋成場次 01，解鎖後也接不回去。
+        if (gated && screeningsList.length < rawScreenings.length) {
+          const saved = ((await storage.getStorys('continueStory')) ?? []).find(
+            (r) => Number(r?.storyId) === Number(storyId)
+          );
+          const savedAt = Number(saved?.cachedIndex?.screen);
+          if (
+            saved &&
+            String(saved.chapterId) === String(chapterId) &&
+            Number.isFinite(savedAt) &&
+            savedAt >= screeningsList.length
+          ) {
+            paidProgressRef.current = saved;
+            skipPersistRef.current = true;
+            console.log('[StoryScreen] 既有進度在收費範圍（場次', savedAt, '、可讀場次數', screeningsList.length,
+              '）→ 試閱期間不覆寫，解鎖後開始閱讀接回');
+          }
         }
         // 跨章節／試閱解鎖後跳轉落點：targetScreeningId 來自 choiceNext 的「場次順序 order」
         // （非主鍵 id），需以 order 比對才能對到實際場次（對齊 resolveScreeningIndexByOrder /
