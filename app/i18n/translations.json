@@ -675,9 +675,9 @@
         "en": "Unlock"
     },
     "bookRefundedRepurchaseBlocked": {
-        "zh-TW": "此故事已退款，\n暫時無法重新解鎖，請聯絡客服",
-        "zh-CN": "此故事已退款，\n暂时无法重新解锁，请联系客服",
-        "en": "This story has been refunded and can't be unlocked again right now.\nPlease contact us."
+        "zh-TW": "此故事已完成退款，\n暫時無法重新解鎖",
+        "zh-CN": "此故事已完成退款，\n暂时无法重新解锁",
+        "en": "This story has been refunded and cannot be unlocked again at this time."
     },
     "coinHistory": {
         "zh-TW": "金幣紀錄",
@@ -962,7 +962,7 @@
     "cannotPurchaseTitle": {
         "zh-TW": "無法購買",
         "zh-CN": "无法购买",
-        "en": "Unable to Purchase"
+        "en": "Purchase Unavailable"
     },
     "productNotLoadedMessage": {
         "zh-TW": "無法取得商品資訊，\n請稍後再試",
@@ -1070,8 +1070,8 @@
         "en": "Transaction Verification Failed"
     },
     "iapUnconfirmedChargeMessage": {
-        "zh-TW": "無法確認金幣入帳，若已扣款，請稍後查看餘額或聯絡客服",
-        "zh-CN": "无法确认金币到账，若已扣款，请稍后查看余额或联系客服",
+        "zh-TW": "無法確認金幣入帳，\n若已扣款，\n請稍後查看餘額或聯絡客服",
+        "zh-CN": "无法确认金币到账，\n若已扣款，\n请稍后查看余额或联系客服",
         "en": "Unable to confirm the coins were added. If you were charged, please check your balance later or contact us."
     },
     "iapTransactionIdLine": {
