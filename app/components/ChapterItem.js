@@ -26,6 +26,7 @@ import { recordCoinOrderBook } from '../storage/coinOrderBooks';
 import { canAccessChapter, isRefundedOwnedBook } from '../services/bookAccessService';
 import { resolveStartReadingParams } from '../services/startReadingService';
 import useResponsive from '../hook/useResponsive';
+import useCloseModalThen from '../hook/useCloseModalThen';
 import { toAlertTextStyle } from '../config/foolproofStyle';
 import { toColor, toFontWeight } from '../config/normalizeStyle';
 
@@ -83,6 +84,9 @@ const ChapterItem = (props) => {
   const navigation = useGuardedNavigate();
   const imageUri = apiclient.currentBaseUrl() + `images/update/${chapter_img}`;
   const [showPurchaseModal, setShowPurchaseModal] = useState(false);
+  // 按「解鎖」先收起解鎖列再跳確認視窗（iOS 兩個 Modal 疊不上去，見 useCloseModalThen）
+  const { closeThen: closePurchaseModalThen, onDismiss: onPurchaseModalDismiss } =
+    useCloseModalThen(setShowPurchaseModal);
 
   const navigateToStory = useCallback(() => {
     navigation.navigate(routes.STORY, {
@@ -97,7 +101,7 @@ const ChapterItem = (props) => {
     });
   }, [navigation, storyId, id, storyName, author, storyData, nochapter, read_range_end, free_open]);
 
-  const handlePurchaseStory = useCallback(() => {
+  const handlePurchaseStory = useCallback(async () => {
     // 購買相關視窗（確認購買／解鎖成功）一律顯示「主選單標題」main_menu_title，與金幣紀錄同源；
     // 用 || 而非 ??，連空字串也擋掉（CMS 該語系列缺值時依序退回 main_menu_name、storyName）。
     const bookTitle = storyData?.main_menu_title || storyData?.main_menu_name || storyName;
@@ -107,6 +111,13 @@ const ChapterItem = (props) => {
     }
     if (!priceCoins || priceCoins <= 0) {
       showAlert(translate('noticeTitle'), translate('storyNotPurchasable'));
+      return;
+    }
+    // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖（見 isRefundedOwnedBook）。
+    // 要在金幣檢查與確認視窗「之前」擋下：金幣不足者否則會被引導去商城儲值，儲值完才發現仍無法解鎖；
+    // 金幣足夠者也不該先看到「使用 N 金幣解鎖嗎？」才被告知不能買。
+    if (await isRefundedOwnedBook(storyId).catch(() => false)) {
+      showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
       return;
     }
     if (coins < priceCoins) {
@@ -135,11 +146,6 @@ const ChapterItem = (props) => {
           text: translate('confirmUnlockButton'),
           onPress: async () => {
             try {
-              // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖，先擋下（見 isRefundedOwnedBook）
-              if (await isRefundedOwnedBook(storyId)) {
-                showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
-                return;
-              }
               const idempotencyKey = await getOrCreateIdempotencyKey(storyId);
               const result = await purchaseStoryWithCoins({
                 storyListId: storyId,
@@ -291,6 +297,7 @@ const ChapterItem = (props) => {
         transparent
         animationType="fade"
         onRequestClose={() => setShowPurchaseModal(false)}
+        onDismiss={onPurchaseModalDismiss}
       >
         <Pressable
           style={styles.overlay}
@@ -300,7 +307,7 @@ const ChapterItem = (props) => {
             <View style={styles.purchaseButtonWrap}>
               <Pressable
                 style={styles.purchaseButton}
-                onPress={handlePurchaseStory}
+                onPress={() => closePurchaseModalThen(handlePurchaseStory)}
               >
                 <View style={styles.purchaseButtonRow}>
                   <Text style={styles.purchaseButtonText}>

@@ -242,7 +242,7 @@ function Book(props) {
     // resolveBookOwnership 在權威結果為「未持有」時會再確認一次，避免單次誤判就跳授權失效。
     const isPaid = Number(entry.priceCoins) > 0;
     if (isPaid) {
-      const { ids: ownedIds, authoritative, owned, errorMessage } = await resolveBookOwnership(bookId);
+      const { ids: ownedIds, authoritative, owned, refunded, errorMessage } = await resolveBookOwnership(bookId);
       // 持有狀態「未知」（entitlements 取不到：離線／逾時／非 2xx）時不放行，連本機快取的持有
       // 也不採信，並把失敗內容告知使用者。不導向、不動存檔：留在原頁，恢復連線後可再點一次。
       if (!authoritative) {
@@ -267,12 +267,14 @@ function Book(props) {
           showAlert(translate('cannotContinueReadingTitle'), translate('bookOwnershipCheckFailed'));
           return false;
         }
-        console.log('[Book] 付費書未持有且落點不在免費範圍 → 擋下並回主頁：', bookId, '有章節:', hasChapter, '已持有清單:', ownedIds);
+        console.log('[Book] 付費書未持有且落點不在免費範圍 → 擋下並回主頁：', bookId, '有章節:', hasChapter, '已退款:', refunded, '已持有清單:', ownedIds);
         // 先明講原因，確認後一律回主頁（分章節／不分章節皆同）：
         //  - 不可再進故事頁：落點已超出試閱範圍，不分章節書會被截到試閱範圍、夾回試閱最後一場，
         //    使用者看到的是「被彈回試閱場、還能繼續讀」；若本次持有判斷與故事頁自己的判斷不一致，甚至整本可讀。
         //  - 存檔不動（不刪、不覆寫），重新解鎖後仍能從原進度接續。
-        showAlert(translate('cannotContinueReadingTitle'), translate('bookNeedsUnlock'), [
+        //  - 已退款（擁有權還在、CMS 標註退款）的書不能說「請重新解鎖」：購買入口會擋下這本書
+        //   （isRefundedOwnedBook），改用與購買入口同一句「已退款，暫時無法重新解鎖，請聯絡客服」。
+        showAlert(translate('cannotContinueReadingTitle'), translate(refunded ? 'bookRefundedRepurchaseBlocked' : 'bookNeedsUnlock'), [
           {
             text: translate('ok'),
             onPress: () => navigateHome(navigation),

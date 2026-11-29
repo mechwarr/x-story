@@ -41,6 +41,7 @@ import {
 } from '../services/bookAccessService';
 import mediaPlayer from '../services/mediaPlayer';
 import useResponsive from '../hook/useResponsive';
+import useCloseModalThen from '../hook/useCloseModalThen';
 import { sortChaptersByOrder, sortScreeningsByOrder } from '../utils/chapterOrder';
 import { resolveStartReadingParams } from '../services/startReadingService';
 
@@ -243,6 +244,10 @@ function StoryScreen({ route }) {
   // 購買成功會 replace/navigate 重掛畫面，此 ref 自然重置。
   const storyLockedRef = useRef(false);
   const [showPurchaseOverlay, setShowPurchaseOverlay] = useState(false);
+  // 按「解鎖」先收起解鎖列再跳確認視窗（iOS 兩個 Modal 疊不上去，見 useCloseModalThen）。
+  // 收起時不清「待購買後跳轉」目標（買成後要用），沒買成由 handlePurchaseStory 自己清。
+  const { closeThen: closePurchaseOverlayThen, onDismiss: onPurchaseOverlayDismiss } =
+    useCloseModalThen(setShowPurchaseOverlay);
   const [isBookPurchased, setIsBookPurchased] = useState(false);
   // 伺服器確認「未持有」（權威清單查得到、且再確認仍不含此書）。與 isBookPurchased=false 不同：
   // 後者也涵蓋「狀態未知、本機快取又沒有這本」（例如離線且書是在別台裝置買的）。
@@ -1081,16 +1086,31 @@ function StoryScreen({ route }) {
     setShowPurchaseOverlay(false);
   }, []);
 
-  const handlePurchaseStory = useCallback(() => {
+  const handlePurchaseStory = useCallback(async () => {
     // 購買相關視窗（確認購買／解鎖成功）一律顯示「主選單標題」main_menu_title，與金幣紀錄同源；
     // 用 || 而非 ??，連空字串也擋掉（CMS 該語系列缺值時依序退回 main_menu_name、導覽帶入的 name）。
     const bookTitle = storyData?.main_menu_title || storyData?.main_menu_name || name;
+    // 解鎖列已先收起（見 closePurchaseOverlayThen），這次沒有買成就清掉「待購買後跳轉」目標，
+    // 與按「關閉」收起解鎖列（dismissPurchaseOverlay）同一用意：之後再次購買時不誤跳。
+    const abandonPurchase = () => {
+      pendingJumpRef.current = null;
+    };
     if (!storyId) {
+      abandonPurchase();
       showAlert(translate('genericErrorTitle'), translate('storyIdNotFound'));
       return;
     }
     if (!priceCoins || priceCoins <= 0) {
+      abandonPurchase();
       showAlert(translate('noticeTitle'), translate('storyNotPurchasable'));
+      return;
+    }
+    // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖（見 isRefundedOwnedBook）。
+    // 要在金幣檢查與確認視窗「之前」擋下：金幣不足者否則會被引導去商城儲值，儲值完才發現仍無法解鎖；
+    // 金幣足夠者也不該先看到「使用 N 金幣解鎖嗎？」才被告知不能買。
+    if (await isRefundedOwnedBook(storyId).catch(() => false)) {
+      abandonPurchase();
+      showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
       return;
     }
     if (coins < priceCoins) {
@@ -1101,10 +1121,13 @@ function StoryScreen({ route }) {
           coinsLabel: coinCountLabel(coins),
         }),
         [
-          { text: translate('cancel'), style: 'cancel' },
+          { text: translate('cancel'), style: 'cancel', onPress: abandonPurchase },
           {
             text: translate('goToShop'),
-            onPress: () => navigation.navigate(routes.PURCHASE),
+            onPress: () => {
+              abandonPurchase();
+              navigation.navigate(routes.PURCHASE);
+            },
           },
         ]
       );
@@ -1114,16 +1137,11 @@ function StoryScreen({ route }) {
       translate('confirmPurchase'),
       translate('confirmPurchaseMessage', { price: priceCoins, name: bookTitle }),
       [
-        { text: translate('cancel'), style: 'cancel' },
+        { text: translate('cancel'), style: 'cancel', onPress: abandonPurchase },
         {
           text: translate('confirmUnlockButton'),
           onPress: async () => {
             try {
-              // 已退款但擁有權仍在的書：重買不會扣款也不會解鎖，先擋下（見 isRefundedOwnedBook）
-              if (await isRefundedOwnedBook(storyId)) {
-                showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
-                return;
-              }
               const idempotencyKey = await getOrCreateIdempotencyKey(storyId);
               const result = await purchaseStoryWithCoins({
                 storyListId: storyId,
@@ -1761,6 +1779,7 @@ function StoryScreen({ route }) {
           transparent
           animationType="fade"
           onRequestClose={dismissPurchaseOverlay}
+          onDismiss={onPurchaseOverlayDismiss}
         >
           <Pressable
             style={styles.overlay}
@@ -1768,7 +1787,10 @@ function StoryScreen({ route }) {
           >
             <Pressable style={styles.overlayContent} onPress={(e) => e.stopPropagation()}>
               <View style={styles.purchaseButtonWrap}>
-                <Pressable style={styles.purchaseButton} onPress={handlePurchaseStory}>
+                <Pressable
+                  style={styles.purchaseButton}
+                  onPress={() => closePurchaseOverlayThen(handlePurchaseStory)}
+                >
                   <View style={styles.purchaseButtonRow}>
                     <Text style={[styles.purchaseButtonText, { fontSize: ms(24) }]}>
                       {translate('unlock')}
