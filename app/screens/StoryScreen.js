@@ -83,6 +83,22 @@ const isParseableOrder = (order) => {
   return o === '' || /^\d+$/.test(o);
 };
 
+// 試閱閘門：未持有且非預覽者（gated）可讀的場次。載入時（fetchData）與閱讀中被收回時共用同一套規則：
+//   free_open === '開放'      → 截到 read_range_end（試閱場次範圍尾）
+//   free_open 明確為「不開放」→ 整段都是非試閱內容 → 0 場次，全部鎖住
+//     （分章節書僅在伺服器確認未持有時套用，與解鎖列的條件一致，見 notOwnedConfirmed；
+//       free_open 尚未解析出來時視為未知、不誤鎖；免費書無從購買，鎖了會變死路 → 不鎖）
+const limitToReadableScreenings = (
+  list,
+  { gated, freeOpen, readRangeEnd, isChapterBook, notOwnedConfirmed, priceCoins }
+) => {
+  if (!gated) return list;
+  if (freeOpen === '開放' && readRangeEnd) return list.slice(0, +readRangeEnd);
+  const previewClosed = !!freeOpen && freeOpen !== '開放';
+  if (previewClosed && (!isChapterBook || notOwnedConfirmed) && Number(priceCoins) > 0) return [];
+  return list;
+};
+
 function StoryScreen({ route }) {
   const navigation = useGuardedNavigate();
   // 自動續章用：useGuardedNavigate 只提供 navigate，章節接續需要 replace（原地重掛
@@ -340,8 +356,8 @@ function StoryScreen({ route }) {
       if (targetScreen === index.screen) return;
       choseRef.current = false;
       // 主動換場次（場次切換器）→ 解除試閱播畢鎖。試閱用戶（role 2~4 無 canPreviewAll）
-      // 的可選清單已被 fetchData 截到試閱範圍內，故解鎖僅允許「重播試閱內容」，
-      // 播到底仍會重新觸發購買提示，不會外洩付費場次。
+      // 的可選清單已被截到試閱範圍內（進入時由 fetchData；閱讀中被收回時由「失去閱讀權限」effect），
+      // 故解鎖僅允許「重播試閱內容」，播到底仍會重新觸發購買提示，不會外洩付費場次。
       storyLockedRef.current = false;
       hasRecordedReadRef.current = false; // 換場次重新計一次閱讀
       scrollOffsetRef.current = 0; // 換場次重置捲動基準，避免沿用上一場次的 offset
@@ -432,8 +448,30 @@ function StoryScreen({ route }) {
   const skipPersistRef = useRef(false);
   // 收費範圍的既有進度：未持有、場次被試閱截斷，而本書的繼續觀看紀錄（同章）落在可讀場次之外
   //（多半是曾持有後被收回，進度停在付費場次）。這次的試閱閱讀一律不覆寫它（skipPersistRef），
-  // 解鎖後「開始閱讀」直接接回這筆，不改落第一個付費場次開頭。由 fetchData 判定，存放該筆紀錄。
+  // 解鎖後「開始閱讀」直接接回這筆，不改落第一個付費場次開頭。
+  // 由 rememberPaidProgress 判定（進入時的 fetchData、閱讀中被收回時），存放該筆紀錄。
   const paidProgressRef = useRef(null);
+  // 本書（同章）的繼續觀看紀錄若落在可讀場次（readableCount）之外 → 記進 paidProgressRef 並停止存檔。
+  const rememberPaidProgress = useCallback(
+    async (readableCount) => {
+      const saved = ((await storage.getStorys('continueStory')) ?? []).find(
+        (r) => Number(r?.storyId) === Number(storyId)
+      );
+      const savedAt = Number(saved?.cachedIndex?.screen);
+      if (
+        saved &&
+        String(saved.chapterId) === String(chapterId) &&
+        Number.isFinite(savedAt) &&
+        savedAt >= readableCount
+      ) {
+        paidProgressRef.current = saved;
+        skipPersistRef.current = true;
+        console.log('[StoryScreen] 既有進度在收費範圍（場次', savedAt, '、可讀場次數', readableCount,
+          '）→ 試閱期間不覆寫，解鎖後開始閱讀接回');
+      }
+    },
+    [storyId, chapterId]
+  );
   // story 的鏡像 ref：讓存檔（含保底存檔）能讀到最新「造訪路徑」而不受 setState 非同步影響。
   const storyRef = useRef([]);
 
@@ -942,6 +980,50 @@ function StoryScreen({ route }) {
       sub.remove();
     };
   }, [rawNavigation, verifyOwnership]);
+
+  // 閱讀中被收回書單（失去閱讀權限）：fetchData 刻意不因持有狀態改變重跑（避免購買後把閱讀位置重設），
+  // 場次清單仍是持有時的完整版。只靠 storyLockedRef 鎖住推進不夠——場次切換器換場會解鎖，
+  // 試閱內的選項跳轉、場次結尾換場也都以這份清單判斷，會一路讀進付費場次。
+  // 這裡把清單截回與進入時相同的可讀範圍（limitToReadableScreenings）；若當下停在付費場次，
+  // 同時保住那筆進度（不覆寫，解鎖後「開始閱讀」接回）。一開始就未持有時 fetchData 已截好 → 長度相同、不動。
+  useEffect(() => {
+    if (!purchaseChecked || !roleChecked) return;
+    const list = queryInfo.screenings;
+    if (!Array.isArray(list)) return;
+    const readable = limitToReadableScreenings(list, {
+      gated: !isBookPurchased && !canPreview,
+      freeOpen: free_open,
+      readRangeEnd: read_range_end,
+      isChapterBook,
+      notOwnedConfirmed,
+      priceCoins,
+    });
+    if (readable.length >= list.length) return;
+    console.log('[StoryScreen] 閱讀中失去閱讀權限 → 場次清單截回可讀範圍：', list.length, '→', readable.length,
+      '（目前場次', index.screen, '）');
+    // 停在付費場次：先同步停存檔（紀錄要非同步讀出來才能記進 paidProgressRef），避免這段空檔被覆寫
+    if (index.screen >= readable.length) skipPersistRef.current = true;
+    rememberPaidProgress(readable.length);
+    // 截斷不改變前段場次（slice），目前場次若仍在可讀範圍內，內容不必重抓：
+    // 同步內容鍵的清單參考，否則 fetchStories 會重抓同一場次並 setStory([])，劇情只剩一句。
+    if (fetchedContentKeyRef.current?.screenings === list) {
+      fetchedContentKeyRef.current = { ...fetchedContentKeyRef.current, screenings: readable };
+    }
+    setQueryInfo((prev) => ({ ...prev, screenings: readable }));
+  }, [
+    purchaseChecked,
+    roleChecked,
+    queryInfo.screenings,
+    isBookPurchased,
+    canPreview,
+    free_open,
+    read_range_end,
+    isChapterBook,
+    notOwnedConfirmed,
+    priceCoins,
+    index.screen,
+    rememberPaidProgress,
+  ]);
 
   // 安全網：非章節選單入口（如「繼續觀看」）進入試閱章節時，
   // 若後端「試閱場次範圍(尾)」(read_range_end) 為 0／非正數，代表沒有設定試閱長度 → 警告並返回。
@@ -1461,25 +1543,16 @@ function StoryScreen({ route }) {
         // role >= 9（Admin）亦視為完整內容、不截斷（供預覽／校對，看到全部場次）。
         // 註：isBookPurchased/free_open/roleLevel 刻意改由 closure 讀取、不列入 deps，避免使用者於覆蓋層
         //     購買後 isBookPurchased 變動觸發本 effect 重抓、把閱讀索引重設回開頭。
-        // 未購買且非預覽者才受試閱閘門限制：
-        //   free_open === '開放'      → 截到 read_range_end（試閱場次範圍尾）
-        //   free_open 明確為「不開放」→ 整段都是非試閱內容 → 0 場次，全部鎖住
-        //     （分章節書僅在伺服器確認未持有時套用，與下方解鎖列的條件一致，見 notOwnedConfirmed；
-        //       free_open 尚未解析出來時視為未知、不誤鎖）
+        // 未購買且非預覽者才受試閱閘門限制，規則見 limitToReadableScreenings。
         const gated = !isBookPurchased && !canPreview;
-        const previewClosed = !!free_open && free_open !== '開放';
-        let screeningsList = rawScreenings;
-        if (gated && free_open === '開放' && read_range_end) {
-          screeningsList = rawScreenings.slice(0, +read_range_end);
-        } else if (
-          gated &&
-          previewClosed &&
-          (!isChapterBook || notOwnedConfirmed) &&
-          Number(priceCoins) > 0
-        ) {
-          // 免費書（priceCoins <= 0）無從購買，鎖了會變死路 → 與下方解鎖列的條件一致，不鎖。
-          screeningsList = [];
-        }
+        const screeningsList = limitToReadableScreenings(rawScreenings, {
+          gated,
+          freeOpen: free_open,
+          readRangeEnd: read_range_end,
+          isChapterBook,
+          notOwnedConfirmed,
+          priceCoins,
+        });
         // 夾住還原的場次索引，避免快取 screen 超過（伺服器更新或試閱截斷後）現有場次數而立即彈回
         let landingScreen = screeningsList.length
           ? Math.min(Math.max(cachedIndex?.screen ?? 0, 0), screeningsList.length - 1)
@@ -1499,21 +1572,7 @@ function StoryScreen({ route }) {
         // 未持有者要解鎖，只能從頭讀試閱（繼續觀看被 canContinueOwned 擋下），此時沒有 cachedIndex，
         // 若照常翻頁即存，點第一下就把付費場次的進度蓋成場次 01，解鎖後也接不回去。
         if (gated && screeningsList.length < rawScreenings.length) {
-          const saved = ((await storage.getStorys('continueStory')) ?? []).find(
-            (r) => Number(r?.storyId) === Number(storyId)
-          );
-          const savedAt = Number(saved?.cachedIndex?.screen);
-          if (
-            saved &&
-            String(saved.chapterId) === String(chapterId) &&
-            Number.isFinite(savedAt) &&
-            savedAt >= screeningsList.length
-          ) {
-            paidProgressRef.current = saved;
-            skipPersistRef.current = true;
-            console.log('[StoryScreen] 既有進度在收費範圍（場次', savedAt, '、可讀場次數', screeningsList.length,
-              '）→ 試閱期間不覆寫，解鎖後開始閱讀接回');
-          }
+          await rememberPaidProgress(screeningsList.length);
         }
         // 跨章節／試閱解鎖後跳轉落點：targetScreeningId 來自 choiceNext 的「場次順序 order」
         // （非主鍵 id），需以 order 比對才能對到實際場次（對齊 resolveScreeningIndexByOrder /
