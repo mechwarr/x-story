@@ -281,6 +281,17 @@ if [ -z "$XCODE_PROJECT" ] || [ ! -d "$XCODE_PROJECT" ]; then
     exit 1
 fi
 
+# 明確指定用 Xcode 開啟：單純 `open <workspace>` 會交給系統預設程式，
+# 一旦 .xcworkspace 的預設程式被 Cursor 等編輯器搶走，就不會開到 Xcode。
+# 優先用 xcode-select 指定的那套 Xcode（與步驟 2.5 檢查的 xcodebuild 同一套），
+# 找不到才退回以名稱 "Xcode" 讓系統尋找。
+XCODE_APP="Xcode"
+XCODE_DEV_DIR=$(xcode-select -p 2>/dev/null || true)
+if [[ "$XCODE_DEV_DIR" == *.app/Contents/Developer ]] && [ -d "${XCODE_DEV_DIR%/Contents/Developer}" ]; then
+    XCODE_APP="${XCODE_DEV_DIR%/Contents/Developer}"
+fi
+OPEN_XCODE_HINT="open -a \"${XCODE_APP}\" ${XCODE_PROJECT}"
+
 echo -e "${GREEN}✅ 準備完成！${NC}\n"
 
 echo -e "${GREEN}📦 版本資訊:${NC}"
@@ -290,7 +301,7 @@ echo -e "   jsbundle: ios/storyappv2/main.jsbundle (${JSBUNDLE_SIZE})\n"
 
 echo -e "${BLUE}📤 下一步操作：${NC}"
 echo -e "   1. 在 Xcode 中打開專案："
-echo -e "      ${GREEN}open ${XCODE_PROJECT}${NC}"
+echo -e "      ${GREEN}${OPEN_XCODE_HINT}${NC}"
 echo ""
 echo -e "   2. 在 Xcode 中："
 echo -e "      - 選擇正確的 Team 和 Provisioning Profile"
@@ -315,10 +326,15 @@ echo ""
 read -p "是否現在打開 Xcode? (y/n): " -n 1 -r
 echo
 if [[ $REPLY =~ ^[Yy]$ ]]; then
-    echo -e "${BLUE}正在打開 Xcode...${NC}"
-    open "$XCODE_PROJECT"
-    echo -e "${GREEN}✅ Xcode 已打開${NC}\n"
+    echo -e "${BLUE}正在打開 Xcode（${XCODE_APP}）...${NC}"
+    if open -a "$XCODE_APP" "$XCODE_PROJECT"; then
+        echo -e "${GREEN}✅ Xcode 已打開${NC}\n"
+    else
+        echo -e "${RED}❌ 無法用 Xcode 開啟 ${XCODE_PROJECT}${NC}"
+        echo -e "${YELLOW}   請確認 Xcode 已安裝，或用 xcode-select -p 檢查目前指定的 Xcode${NC}\n"
+        exit 1
+    fi
 else
-    echo -e "${YELLOW}您可以稍後手動打開: open ${XCODE_PROJECT}${NC}\n"
+    echo -e "${YELLOW}您可以稍後手動打開: ${OPEN_XCODE_HINT}${NC}\n"
 fi
 
