@@ -146,7 +146,8 @@ function Book(props) {
         // 章節/場次/對話順序的還原核心：一律以存檔為準。
         cachedIndex: saved.cachedIndex,
         read_range_end: saved.read_range_end ?? read_range_end ?? chapter?.read_range_end,
-        // 優先用存檔保留的試閱旗標；舊版存檔沒有時退回 nochapter 推導。
+        // 試閱設定只是備援：故事頁進場會改抓後端現況（存檔裡的是存檔當下的快照），
+        // 查不到現況時才用這裡帶的值。舊版存檔沒有時退回 nochapter 推導。
         free_open: saved.free_open ?? noChapterFreeOpen,
       },
     });

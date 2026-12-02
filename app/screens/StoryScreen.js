@@ -54,6 +54,17 @@ const initStoryIdx = null;
 // 造成「一進入最頂部對話不斷閃爍」。用模組級常數即可保持引用穩定。
 const EMPTY_NOCHAPTER = [];
 
+// 進場查詢試閱設定現況的逾時：場次載入要等它，不能讓一支卡住的請求把畫面一直擋在空白。
+const TRIAL_FETCH_TIMEOUT_MS = 10000;
+
+// 某章（chapter 表列）的第 screen 場（0 起算）在現況試閱設定下是否免費可讀。
+// 與繼續觀看守門 Book.isSavedSpotStillFree 同一規則：開放試閱、有設試閱長度、且落在範圍內。
+const isScreenInFreeTrial = (chapterRow, screen) => {
+  if (chapterRow?.free_open !== '開放') return false;
+  const rangeEnd = Number(chapterRow?.read_range_end);
+  return Number.isFinite(rangeEnd) && rangeEnd > 0 && screen < rangeEnd;
+};
+
 // 選項跳轉目標（choiceNext）各段皆為資料表的「順序欄位 order」（字串），需以 order 比對；
 // 相容前導零別名（'32'==='032'、'001'==='1'），與 CMS orderAliasKeys 行為一致。
 const ordersEqual = (a, b) => {
@@ -115,8 +126,7 @@ function StoryScreen({ route }) {
     storyData,
     nochapter = EMPTY_NOCHAPTER,
     cachedIndex = null,
-    // 試閱設定：分章節書由章節選單帶入；不分章節書由 nochapter 表帶入。
-    // 兩者都可能缺（舊存檔／未帶 nochapter 的入口）→ 下方 noChapterGate 補抓。
+    // 試閱設定：入口帶入的值只當備援（可能是存檔快照），實際以下方 liveTrial 抓到的現況為準。
     read_range_end: readRangeEndParam,
     free_open: freeOpenParam,
     // 跨場次／跨章節跳轉的落點：由 onPressOption 透過 replace 帶入，
@@ -130,51 +140,62 @@ function StoryScreen({ route }) {
     persistLanding = false,
   } = router.params ?? {};
 
-  // ── 不分章節書籍的試閱閘門（read_free / read_range_end）──────────────────────
-  // nochapter 表的欄位名是 read_free（分章節的 chapter 表才叫 free_open），且
-  // 「繼續觀看／重新回味」等入口不一定帶得到這張表 → route params 兩個值都可能是 undefined。
-  // 一旦缺值，下方 shouldTrim 恆為 false ＝ 非試閱內容完全不會被鎖、也不會跳解鎖列，
-  // 故在此以 nochapter 清單（或主動補抓）補齊，作為所有入口共用的單一收斂點。
+  // ── 試閱設定（free_open / read_range_end）一律以後端現況為準 ───────────────────
+  // 所有入口共用的單一收斂點：進場時抓本章（chapter 表）或本書（nochapter 表）現在的試閱設定，
+  // 取到就整列採用，不採信 route params。params 可能是閱讀紀錄存檔當下的快照（繼續觀看、
+  // 購買後開始閱讀都帶存檔裡的值），後台之後縮短試閱，未持有者就能照舊值讀進已改收費的場次；
+  // 反過來後台改成免費開放，舊值又會把人鎖在外面。繼續觀看的守門（Book.isSavedSpotStillFree）
+  // 也是用現況判斷，兩邊才會一致。取不到（網路失敗、查無此列）時才退回 params。
+  // 載入完成前 trialChecked 為 false：場次載入與各試閱閘門 effect 都要等它，避免先用舊值截斷／上鎖。
+  // nochapter 表的欄位名是 read_free（分章節的 chapter 表才叫 free_open），兩個都收。
   const isChapterBook = storyData?.chapter_type === '章節';
-  const [noChapterGate, setNoChapterGate] = useState(null);
-  useEffect(() => {
-    if (isChapterBook) return; // 分章節書的試閱設定一律由章節列表帶入
-    if (freeOpenParam != null && readRangeEndParam != null) return; // params 已齊，不必補
-    const toGate = (row) =>
-      row
-        ? {
-            free_open: row.read_free ?? row.free_open,
-            read_range_end: row.read_range_end,
-          }
-        : null;
-    const fromList = Array.isArray(nochapter)
-      ? nochapter.find((e) => Number(e?.storyid) === Number(storyId))
+  const [liveTrial, setLiveTrial] = useState(null);
+  const [trialChecked, setTrialChecked] = useState(false);
+  const toTrial = (row) =>
+    row
+      ? {
+          free_open: row.read_free ?? row.free_open,
+          read_range_end: row.read_range_end,
+        }
       : null;
-    if (fromList) {
-      setNoChapterGate(toGate(fromList));
-      return;
-    }
+  // 入口帶來的 nochapter 清單（可能是存檔快照）：只在即時查詢失敗時當備援。
+  const listTrial = useMemo(
+    () =>
+      !isChapterBook && Array.isArray(nochapter)
+        ? toTrial(nochapter.find((e) => Number(e?.storyid) === Number(storyId)))
+        : null,
+    [isChapterBook, nochapter, storyId]
+  );
+  // 不分章節書：查 nochapter 表（分章節書的現況由下方章節清單 effect 一併取得）。
+  useEffect(() => {
+    if (isChapterBook) return;
     let mounted = true;
     (async () => {
       try {
         // 註：本表僅有 All 端點可用（/nochapter/{storyid} 目前回 404），故抓全表再比對 storyid。
-        const res = await axios.get(bookDataBaseUrl + 'api/v1/admin/nochapter');
+        const res = await axios.get(bookDataBaseUrl + 'api/v1/admin/nochapter', { timeout: TRIAL_FETCH_TIMEOUT_MS });
         const row = (Array.isArray(res?.data) ? res.data : []).find(
           (e) => Number(e?.storyid) === Number(storyId)
         );
-        if (mounted) setNoChapterGate(toGate(row));
+        if (mounted) setLiveTrial(toTrial(row));
       } catch (error) {
-        console.error('無章節試閱設定載入失敗：', error);
+        console.error('無章節試閱設定載入失敗（退回入口帶入的設定）：', error);
+      } finally {
+        if (mounted) setTrialChecked(true);
       }
     })();
     return () => {
       mounted = false;
     };
-  }, [isChapterBook, storyId, nochapter, freeOpenParam, readRangeEndParam]);
+  }, [isChapterBook, storyId]);
 
-  // 以下全部沿用 free_open / read_range_end 這兩個名字（route params 優先，缺則用補抓結果）。
-  const free_open = freeOpenParam ?? noChapterGate?.free_open;
-  const read_range_end = readRangeEndParam ?? noChapterGate?.read_range_end;
+  // 以下全部沿用 free_open / read_range_end 這兩個名字。
+  const trialSource = liveTrial ?? {
+    free_open: freeOpenParam ?? listTrial?.free_open,
+    read_range_end: readRangeEndParam ?? listTrial?.read_range_end,
+  };
+  const free_open = trialSource.free_open;
+  const read_range_end = trialSource.read_range_end;
 
   // 如果 cachedIndex.story 是 null，初始改成0，避免 FlatList 空白
   const initialStoryIndex = cachedIndex?.story === null ? 0 : cachedIndex?.story ?? initStoryIdx;
@@ -304,27 +325,37 @@ function StoryScreen({ route }) {
   // 供「本章播畢自動接續下一章」判斷下一章 id 與其試閱設定使用。
   // 用 ref 保存最新清單：避免把它列入「播畢判斷 effect」的依賴，否則清單於閱讀途中
   // 載入完成會觸發 effect 重跑、重抓當前場次並清空畫面（setStory([])）造成閃動。
+  // 分章節書另用同一份回應取本章的試閱設定現況（liveTrial，見上方「試閱設定」）。
+  // 清單也供「收費範圍的既有進度」判斷其他章的落點是否收費（rememberPaidProgress）。
   const chapterListRef = useRef([]);
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
         const res = await axios.get(
-          apiclient.currentBaseUrl() + `api/v1/admin/chapter/${storyId}`
+          apiclient.currentBaseUrl() + `api/v1/admin/chapter/${storyId}`,
+          { timeout: TRIAL_FETCH_TIMEOUT_MS }
         );
+        const rows = Array.isArray(res?.data) ? res.data : [];
         // 與章節頁同一套順序（依 order），getNextChapter 的「下一章」才會與畫面一致。
         const list = sortChaptersByOrder(
-          (Array.isArray(res?.data) ? res.data : []).filter((c) =>
-            matchesBookLang(c?.lang, storyData?.lang)
-          )
+          rows.filter((c) => matchesBookLang(c?.lang, storyData?.lang))
         );
-        if (mounted) chapterListRef.current = list;
+        if (mounted) {
+          chapterListRef.current = list;
+          if (isChapterBook) {
+            const row = rows.find((c) => String(c?.id) === String(chapterId));
+            setLiveTrial(toTrial(row));
+          }
+        }
       } catch (error) {
         console.error('章節清單載入失敗：', error);
+      } finally {
+        if (mounted && isChapterBook) setTrialChecked(true);
       }
     })();
     return () => { mounted = false; };
-  }, [storyId, storyData?.lang]);
+  }, [storyId, storyData?.lang, isChapterBook, chapterId]);
 
   // 依目前 chapterId 在（語系過濾後的）章節清單中找出下一章；沒有則回傳 null（代表整本已讀完）。
   const getNextChapter = useCallback(() => {
@@ -386,8 +417,11 @@ function StoryScreen({ route }) {
       // 換章/換場次前把「繼續觀看」改寫成目標章節起點（先記第 0 場；確切落點場次要等新畫面
       // 抓到場次清單才換算得出，由 persistLanding 於落點確定後覆寫）。不再先刪除：刪掉後到
       // 新畫面推進第一段之前完全沒有紀錄，此時關掉自動播放或離開，進度就整筆消失。
-      // 存檔落點被夾回（skipPersistRef 已為 true）時維持原本的清除行為。
-      if (skipPersistRef.current) {
+      // 存檔落點被夾回（skipPersistRef 已為 true）時維持原本的清除行為；
+      // 但保護中的收費範圍進度（paidProgressRef）不刪不改，留給解鎖後接回。
+      if (paidProgressRef.current) {
+        console.log('[StoryScreen] 換章：保留收費範圍的既有進度，不改寫繼續觀看');
+      } else if (skipPersistRef.current) {
         storage.deleteStory({ storyId }, 'continueStory');
       } else {
         storeScreenStart(0, {
@@ -420,10 +454,16 @@ function StoryScreen({ route }) {
   // 整本結束一律回首頁（HomeScreen），不分書籍型態、不回章節選單。清掉「繼續觀看」進度、
   // 寫入完成旗標。走原生 navigation（非 guarded），避免 useGuardedNavigate 的前置延遲。
   // 三處共用：①內容段命中結束哨符（order 999999／空白）②場次全部播畢的收尾 ③order 無法解析的錯誤退場。
+  // 例外：未持有者讀完的是免費章，紀錄還停在收費範圍（paidProgressRef）→ 本書其實沒讀完，
+  // 不刪紀錄、不標完成，留給解鎖後接回。
   const finishToHome = useCallback(() => {
     skipPersistRef.current = true; // 抑制離開保底存檔，避免把剛刪掉的進度又寫回
-    storage.deleteStory({ storyId }, 'continueStory');
-    storage.storeStory({ storyId, storyData, nochapter }, 'finishStory');
+    if (paidProgressRef.current) {
+      console.log('[StoryScreen] 讀到結尾但收費範圍仍有既有進度 → 保留繼續觀看、不標完成');
+    } else {
+      storage.deleteStory({ storyId }, 'continueStory');
+      storage.storeStory({ storyId, storyData, nochapter }, 'finishStory');
+    }
     // React Navigation 7 的 navigate 預設一律推入新畫面：須帶 pop 才會退回既有 MAIN、
     // 把 STORY（及途中的 CHAPTER）移出 stack，否則讀完的故事頁會留在首頁底下。
     rawNavigation.navigate(routes.MAIN, undefined, { pop: true });
@@ -453,31 +493,40 @@ function StoryScreen({ route }) {
   // 本章已結束 / 已換章（這些流程會 deleteStory('continueStory')）→ 設為 true，
   // 避免「離開畫面 / 進背景」的保底存檔把剛刪掉的進度又寫回去。
   const skipPersistRef = useRef(false);
-  // 收費範圍的既有進度：未持有、場次被試閱截斷，而本書的繼續觀看紀錄（同章）落在可讀場次之外
-  //（多半是曾持有後被收回，進度停在付費場次）。這次的試閱閱讀一律不覆寫它（skipPersistRef），
-  // 解鎖後「開始閱讀」直接接回這筆，不改落第一個付費場次開頭。
+  // 收費範圍的既有進度：未持有者（試閱）進來時，本書的繼續觀看紀錄落在他現在讀不到的地方
+  //（多半是曾持有後被收回：新版退款會收回擁有權，進度停在付費場次）。這次的試閱閱讀一律不覆寫它
+  //（skipPersistRef），換章、讀到結尾也不刪不改；解鎖後「開始閱讀」直接接回這筆，不改落第一個付費場次開頭。
+  //  - 同章：本章被試閱截斷，紀錄場次落在可讀場次之外。
+  //  - 分章節書的其他章：依章節清單的現況試閱設定，紀錄場次不在免費範圍內。例如紀錄停在付費章、
+  //    使用者回頭從章節列表讀免費章——不擋的話第一次翻頁就把付費章的進度蓋成免費章。
   // 由 rememberPaidProgress 判定（進入時的 fetchData、閱讀中被收回時），存放該筆紀錄。
   const paidProgressRef = useRef(null);
-  // 本書（同章）的繼續觀看紀錄若落在可讀場次（readableCount）之外 → 記進 paidProgressRef 並停止存檔。
+  // readableCount：本章現在可讀的場次數；truncated：本章是否被試閱截斷。
   const rememberPaidProgress = useCallback(
-    async (readableCount) => {
+    async ({ readableCount, truncated }) => {
       const saved = ((await storage.getStorys('continueStory')) ?? []).find(
         (r) => Number(r?.storyId) === Number(storyId)
       );
       const savedAt = Number(saved?.cachedIndex?.screen);
-      if (
-        saved &&
-        String(saved.chapterId) === String(chapterId) &&
-        Number.isFinite(savedAt) &&
-        savedAt >= readableCount
-      ) {
-        paidProgressRef.current = saved;
-        skipPersistRef.current = true;
-        console.log('[StoryScreen] 既有進度在收費範圍（場次', savedAt, '、可讀場次數', readableCount,
-          '）→ 試閱期間不覆寫，解鎖後開始閱讀接回');
+      if (!saved || !Number.isFinite(savedAt)) return;
+      let paid;
+      if (String(saved.chapterId) === String(chapterId)) {
+        paid = truncated && savedAt >= readableCount;
+      } else {
+        // 免費書沒有收費範圍；查不到那一章（章節清單取不到、章節已刪）判斷不了 → 照常覆寫。
+        const savedChapter =
+          isChapterBook && Number(priceCoins) > 0
+            ? chapterListRef.current.find((c) => String(c?.id) === String(saved.chapterId))
+            : null;
+        paid = !!savedChapter && !isScreenInFreeTrial(savedChapter, savedAt);
       }
+      if (!paid) return;
+      paidProgressRef.current = saved;
+      skipPersistRef.current = true;
+      console.log('[StoryScreen] 既有進度在收費範圍（章節', saved.chapterId, '場次', savedAt,
+        '；本章', chapterId, '可讀場次數', readableCount, '）→ 試閱期間不覆寫，解鎖後開始閱讀接回');
     },
-    [storyId, chapterId]
+    [storyId, chapterId, isChapterBook, priceCoins]
   );
   // story 的鏡像 ref：讓存檔（含保底存檔）能讀到最新「造訪路徑」而不受 setState 非同步影響。
   const storyRef = useRef([]);
@@ -900,7 +949,10 @@ function StoryScreen({ route }) {
             if (nextAccessible) {
               // 換章前把「繼續觀看」改寫成下一章第一場次起點（取代舊章節尾端）。不再先刪除：
               // 刪掉後到新章推進第一段之前完全沒有紀錄，此時關掉自動播放或離開，進度就整筆消失。
-              if (skipPersistRef.current) {
+              // 保護中的收費範圍進度（paidProgressRef）不刪不改：新章重掛後 fetchData 會再判定一次。
+              if (paidProgressRef.current) {
+                console.log('[StoryScreen] 接續下一章：保留收費範圍的既有進度，不改寫繼續觀看');
+              } else if (skipPersistRef.current) {
                 storage.deleteStory({ storyId }, 'continueStory');
               } else {
                 storeScreenStart(0, {
@@ -994,7 +1046,7 @@ function StoryScreen({ route }) {
   // 這裡把清單截回與進入時相同的可讀範圍（limitToReadableScreenings）；若當下停在付費場次，
   // 同時保住那筆進度（不覆寫，解鎖後「開始閱讀」接回）。一開始就未持有時 fetchData 已截好 → 長度相同、不動。
   useEffect(() => {
-    if (!purchaseChecked || !roleChecked) return;
+    if (!purchaseChecked || !roleChecked || !trialChecked) return;
     const list = queryInfo.screenings;
     if (!Array.isArray(list)) return;
     const readable = limitToReadableScreenings(list, {
@@ -1010,7 +1062,7 @@ function StoryScreen({ route }) {
       '（目前場次', index.screen, '）');
     // 停在付費場次：先同步停存檔（紀錄要非同步讀出來才能記進 paidProgressRef），避免這段空檔被覆寫
     if (index.screen >= readable.length) skipPersistRef.current = true;
-    rememberPaidProgress(readable.length);
+    rememberPaidProgress({ readableCount: readable.length, truncated: true });
     // 截斷不改變前段場次（slice），目前場次若仍在可讀範圍內，內容不必重抓：
     // 同步內容鍵的清單參考，否則 fetchStories 會重抓同一場次並 setStory([])，劇情只剩一句。
     if (fetchedContentKeyRef.current?.screenings === list) {
@@ -1020,6 +1072,7 @@ function StoryScreen({ route }) {
   }, [
     purchaseChecked,
     roleChecked,
+    trialChecked,
     queryInfo.screenings,
     isBookPurchased,
     canPreview,
@@ -1036,7 +1089,7 @@ function StoryScreen({ route }) {
   // 若後端「試閱場次範圍(尾)」(read_range_end) 為 0／非正數，代表沒有設定試閱長度 → 警告並返回。
   // 章節選單入口已在 ChapterItem 先攔截，購買後則為完整內容、不受此限。
   useEffect(() => {
-    if (!purchaseChecked || !roleChecked) return;
+    if (!purchaseChecked || !roleChecked || !trialChecked) return;
     if (free_open !== '開放' || isBookPurchased) return;
     // role >= 5（小編／管理員）：試閱未設範圍時仍可直接觀看完整內容（read_range_end ≤ 0 時
     // 截斷條件本就為 false、不截斷），故不受此安全網攔截。
@@ -1055,7 +1108,7 @@ function StoryScreen({ route }) {
         },
       },
     ]);
-  }, [purchaseChecked, roleChecked, roleLevel, isBookPurchased, free_open, read_range_end]);
+  }, [purchaseChecked, roleChecked, trialChecked, roleLevel, isBookPurchased, free_open, read_range_end]);
 
   // 「未開放試閱 × 未購買 × 非預覽者」：整段都是非試閱內容 →
   // 一進來就上鎖並跳出解鎖列（場次已在 fetchData 截成 0，畫面不會外洩內容）。
@@ -1064,7 +1117,7 @@ function StoryScreen({ route }) {
   // 狀態未知時不鎖（理由見 notOwnedConfirmed）。
   // 免費書（priceCoins <= 0）無從購買，鎖了會變死路 → 不鎖。
   useEffect(() => {
-    if (!purchaseChecked || !roleChecked) return;
+    if (!purchaseChecked || !roleChecked || !trialChecked) return;
     if (isBookPurchased || canPreview) return;
     if (isChapterBook && !notOwnedConfirmed) return;
     if (!free_open || free_open === '開放') return; // 旗標未解析出來時不誤鎖
@@ -1074,6 +1127,7 @@ function StoryScreen({ route }) {
   }, [
     purchaseChecked,
     roleChecked,
+    trialChecked,
     isChapterBook,
     isBookPurchased,
     notOwnedConfirmed,
@@ -1543,7 +1597,7 @@ function StoryScreen({ route }) {
     // 待購買狀態回來再重抓並重設索引，造成已購買者畫面閃動／被截斷。
     // 等購買狀態與角色皆確認後再抓：角色未定時（roleLevel 初值 0 與一般用戶同值）先抓會依
     // 「非 Admin」截斷試閱長度，待角色回來（Admin）再重抓並重設索引，造成 Admin 畫面閃動／被截斷。
-    if (!purchaseChecked || !roleChecked) return;
+    if (!purchaseChecked || !roleChecked || !trialChecked) return;
 
     const fetchData = async () => {
       try {
@@ -1589,10 +1643,14 @@ function StoryScreen({ route }) {
           );
         }
         // 收費範圍的既有進度（見 paidProgressRef）：讀「已存的紀錄」而非 cachedIndex——
-        // 未持有者要解鎖，只能從頭讀試閱（繼續觀看被 canContinueOwned 擋下），此時沒有 cachedIndex，
-        // 若照常翻頁即存，點第一下就把付費場次的進度蓋成場次 01，解鎖後也接不回去。
-        if (gated && screeningsList.length < rawScreenings.length) {
-          await rememberPaidProgress(screeningsList.length);
+        // 未持有者要解鎖，只能從章節列表或從頭讀試閱（繼續觀看被 canContinueOwned 擋下），此時沒有
+        // cachedIndex，若照常翻頁即存，點第一下就把付費場次的進度蓋成試閱場次，解鎖後也接不回去。
+        // 本章沒被截斷也要查：紀錄可能停在別章的付費場次（分章節書）。
+        if (gated) {
+          await rememberPaidProgress({
+            readableCount: screeningsList.length,
+            truncated: screeningsList.length < rawScreenings.length,
+          });
         }
         // 跨章節／試閱解鎖後跳轉落點：targetScreeningId 來自 choiceNext 的「場次順序 order」
         // （非主鍵 id），需以 order 比對才能對到實際場次（對齊 resolveScreeningIndexByOrder /
@@ -1662,7 +1720,7 @@ function StoryScreen({ route }) {
     fetchData();
     // free_open 列入依賴：不分章節書的試閱旗標是補抓來的（noChapterGate），
     // 解析完成後必須重抓一次才會套用截斷；它不會因購買而變動，不影響原本「購買後不重抓」的用意。
-  }, [read_range_end, free_open, purchaseChecked, roleChecked]);
+  }, [read_range_end, free_open, purchaseChecked, roleChecked, trialChecked]);
 
   return (
     <ImageBackground
