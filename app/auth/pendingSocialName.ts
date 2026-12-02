@@ -1,6 +1,7 @@
 // app/auth/pendingSocialName.ts
 // 社群登入時在 App 端「盡力」解出可顯示的暱稱，暫存供 ProfileScreen 於後端 name 為空時預填。
-// 不落盤、不送後端；使用者按「更新」才會透過 updateUserProfile 存回後端。
+// Google 登入另會在登入成功當下自動存回後端（saveSocialNameIfEmpty，僅限後端 name 為空）；
+// 存回失敗或其他登入方式則沿用預填，使用者按「更新」才會透過 updateUserProfile 存回後端。
 // 沿用 firstLoginRedirect 的 module 旗標模式（登入 → 進 Profile 屬同一 session）。
 //
 // 各登入方式 App 端實際可取得的名稱（實查結果）：
@@ -11,6 +12,12 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getCurrentGoogleUser } from '../../components/utils/googleAuth';
+import {
+  updateUserProfile,
+  type UpdateUserProfileRequest,
+  type UserProfile,
+} from '../config/userApiClient';
+import { parseValidBirthday, formatDateLocal } from '../utils/birthday';
 
 /**
  * 持久化鍵：只放在記憶體時，Google 登入後尚未按「更新」就把 App 殺掉／被系統回收，
@@ -71,6 +78,42 @@ export function clearPendingSocialName(): void {
   AsyncStorage.removeItem(PENDING_SOCIAL_NAME_KEY).catch(() => {});
 }
 
+/**
+ * 後端暱稱為空時，把社群登入解出的暱稱直接存回後端（登入成功當下呼叫，免等使用者按「更新」）。
+ * - 後端已有暱稱 → 不覆寫，回傳 false。
+ * - 成功 → 清除暫存（ProfileScreen 之後直接顯示後端值），回傳 true。
+ * - 失敗 → 保留暫存，ProfileScreen 仍會預填，使用者按「更新」時再存；不拋例外、不影響登入。
+ * PATCH api/users/me 是否為部分更新未經後端確認，故一併帶回後端現有的有效生日／性別，
+ * 與 ProfileScreen「更新」送出的內容一致，避免只送 name 時其他欄位被當成清空。
+ */
+export async function saveSocialNameIfEmpty(
+  profile: UserProfile | null | undefined,
+  name?: string | null
+): Promise<boolean> {
+  const trimmed = name && String(name).trim() ? String(name).trim() : null;
+  if (!profile || !trimmed) return false;
+  if (profile.name && String(profile.name).trim()) return false;
+
+  const payload: UpdateUserProfileRequest = { name: trimmed };
+  const birthday = parseValidBirthday(profile.birthDate);
+  if (birthday) payload.birthDate = formatDateLocal(birthday);
+  if (profile.gender === 1 || profile.gender === 2) payload.gender = profile.gender;
+
+  try {
+    const res = await updateUserProfile(payload);
+    if (res?.success === false) {
+      console.warn('[pendingSocialName] 自動存回暱稱失敗，保留預填:', res?.message);
+      return false;
+    }
+    clearPendingSocialName();
+    console.log('[pendingSocialName] ✓ 已自動存回暱稱');
+    return true;
+  } catch (e) {
+    console.warn('[pendingSocialName] 自動存回暱稱發生錯誤，保留預填:', (e as any)?.message ?? e);
+    return false;
+  }
+}
+
 function localPart(email?: string | null): string | null {
   if (!email || typeof email !== 'string') return null;
   const at = email.indexOf('@');
@@ -107,7 +150,8 @@ function firstNonEmpty(...vals: Array<string | null | undefined>): string | null
 /**
  * Google 登入結果 → best-effort 暱稱。
  * 相容兩種結構：@react-native-google-signin 的 data.user.{name,email,...}，
- * 以及部分版本直接平坦掛在 data 上的情況。最後退回 idToken JWT 與 id。
+ * 以及部分版本直接平坦掛在 data 上的情況。最後退回 idToken JWT。
+ * 不退回 Google 帳號 id：那是一長串數字，現會自動存回後端成為正式暱稱，寧可留空讓使用者自填。
  */
 export function deriveGoogleDisplayName(res: any): string | null {
   const d = res?.user ?? {};
@@ -123,8 +167,6 @@ export function deriveGoogleDisplayName(res: any): string | null {
     localPart(d?.email),
     jwt?.name,
     jwt?.given_name,
-    localPart(jwt?.email),
-    u?.id,
-    d?.id
+    localPart(jwt?.email)
   );
 }

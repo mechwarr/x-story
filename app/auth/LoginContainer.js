@@ -25,7 +25,7 @@ import {
 import { useCoins } from '../store/coinContext';
 import { getUserProfile } from '../config/userApiClient';
 import { setPendingProfileRedirect, setProfileIncompletePersisted, isProfileComplete } from './firstLoginRedirect';
-import { setPendingSocialName, deriveGoogleDisplayName } from './pendingSocialName';
+import { setPendingSocialName, deriveGoogleDisplayName, saveSocialNameIfEmpty } from './pendingSocialName';
 import { subscribeVerifyRedirect } from './verifyRedirect';
 
 export default function LoginContainer({ onLoginSuccess }) {
@@ -76,8 +76,11 @@ export default function LoginContainer({ onLoginSuccess }) {
   };
 
   /** 登入成功：先觸發金幣刷新（新帳號餘額），再切換至主畫面；
-   *  若個人資料未完成（無生日且未選性別），標記首次登入需導向 ProfileScreen */
-  const handleLoginSuccess = useCallback(async () => {
+   *  若個人資料未完成（無生日且未選性別），標記首次登入需導向 ProfileScreen。
+   *  options.autoSaveName：後端暱稱為空時自動存回的暱稱（目前僅 Google 登入帶入）。
+   *  注意：LoginScreen／XStoryLogin 也會直接呼叫本函式並帶入其他參數（如 tokenResult），故只認字串。 */
+  const handleLoginSuccess = useCallback(async (options) => {
+    const autoSaveName = typeof options?.autoSaveName === 'string' ? options.autoSaveName : null;
     refreshCoins(true);
     try {
       const userData = await getUserProfile();
@@ -98,6 +101,12 @@ export default function LoginContainer({ onLoginSuccess }) {
       }
       // 快取權限級別（roleLevel，9 = Admin），供首頁判斷是否顯示未上架書籍
       await tokenStorage.setUserRoleLevel(Number(userData?.roleLevel) || 0);
+
+      // 後端暱稱為空（Google 新註冊）→ 在進主畫面前把社群暱稱存回後端，ProfileScreen 載入即為後端值。
+      // 失敗不影響登入：暫存仍在，ProfileScreen 照舊預填、按「更新」時再存。
+      if (userData && autoSaveName) {
+        await saveSocialNameIfEmpty(userData, autoSaveName);
+      }
 
       if (userData) {
         // 生日 + 性別皆齊全才算完成（佔位生日視為未填，見 isProfileComplete）；任一缺 →
@@ -377,15 +386,15 @@ export default function LoginContainer({ onLoginSuccess }) {
           if (storedAccessToken) {
             console.log('[Google Login] ✅ 存入的 accessToken:', storedAccessToken);
           }
-          // App 端 best-effort 解出 Google 暱稱（name → givenName → email 前綴 → idToken → id），
-          // 暫存供 Profile 於後端 name 為空時預填（按「更新」才存回後端）
+          // App 端 best-effort 解出 Google 暱稱（name → givenName → email 前綴 → idToken），
+          // 後端 name 為空時由 handleLoginSuccess 自動存回後端；存回失敗則暫存供 Profile 預填
           const googleName = deriveGoogleDisplayName(res);
           console.log('[Google Login] best-effort 暱稱:', googleName, {
             userKeys: res?.user ? Object.keys(res.user) : [],
             innerUserKeys: res?.user?.user ? Object.keys(res.user.user) : [],
           });
           setPendingSocialName(googleName);
-          handleLoginSuccess();
+          handleLoginSuccess({ autoSaveName: googleName });
         } else {
           console.error('[Google Login] 後端返回的 accessToken 為空');
           console.error('[Google Login] 請檢查 console 中的 [Google Login API] 後端回應 日誌，查看具體錯誤訊息');

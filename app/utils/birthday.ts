@@ -61,6 +61,14 @@ export function parseValidBirthday(raw?: string | number | null, now: Date = new
   return dt;
 }
 
+/** Date → "YYYY-MM-DD"（以本地日期欄位輸出，避免 toISOString 的時區位移）；送後端 birthDate 用 */
+export function formatDateLocal(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 /** 後端生日欄位是否為有效的已填生日 */
 export function hasValidBirthday(raw?: string | number | null): boolean {
   return parseValidBirthday(raw) !== null;

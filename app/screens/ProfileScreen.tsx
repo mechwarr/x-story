@@ -43,7 +43,7 @@ import WalletChargeButton from '../components/WalletChargeButton';
 import { walletRecordsFontSize } from '../utils/walletFont';
 
 import DatePickerSheet from '../components/DatePickerSheet';
-import { parseValidBirthday } from '../utils/birthday';
+import { parseValidBirthday, formatDateLocal } from '../utils/birthday';
 import { Picker } from '@react-native-picker/picker';
 
 /**
@@ -73,14 +73,6 @@ const WALLET_ACTIONS_MIN_WIDTH = 154;
  * 不用「今天」或某個實際生日（原為 1995/8/5），避免看起來像已經幫使用者填好值。
  */
 const DEFAULT_BIRTHDAY_PICKER_DATE = new Date(2001, 0, 1);
-
-/** Date → "YYYY-MM-DD"（以本地日期欄位輸出，避免 toISOString 的時區位移） */
-function formatDateLocal(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
 
 /**
  * 判斷領取獎勵失敗是否屬於「已領取過」這一類。
