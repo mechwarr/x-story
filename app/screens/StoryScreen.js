@@ -87,6 +87,13 @@ const isStoryEnd = (item) => {
   return o === '' || o === STORY_END_ORDER;
 };
 
+// 對話 order 的比對鍵：純數字去掉前導零（'015' 與 '15' 同一鍵），與 ordersEqual 同一套別名規則。
+// 造訪路徑（path）裡可能混有選項跳轉帶來的 order（choiceNext 的寫法不一定補零），還原時要對得上內容。
+const orderKey = (order) => {
+  const o = String(order ?? '').trim();
+  return /^\d+$/.test(o) ? String(Number(o)) : o;
+};
+
 // 內容段的 order 必為「純數字序號」或「空白」（空白＝結束哨符，交由 isStoryEnd 處理）。
 // 出現非空白又非純數字者（如殘留的 '001:001:015' 冒號格式、或任何雜訊）即視為無法解析，
 // 呼叫端須跳出錯誤提示並返回首頁。
@@ -386,13 +393,16 @@ function StoryScreen({ route }) {
   // 寫入「指定場次起點」的繼續觀看存檔（story:0、空造訪路徑 → 回來時線性還原到該場第一段）。
   // 換場次/換章後 index.story 為 null，翻頁即存與保底存檔都不會寫，須在轉場當下先補這一筆，
   // 否則還沒推進第一段就離開會遺失（或退回上一場的）進度。overrides 用於跨章時改寫章節欄位。
-  const storeScreenStart = (screen, overrides) => {
+  // dialogOrder：選項跳到該場的某一句時帶入，造訪路徑記成只有那一句——內容載入、定位後畫面上
+  // 也正是只有那一句。不帶的話，載入期間離開會回到該場第一句（還會看到沒走過的前段）。
+  const storeScreenStart = (screen, overrides, dialogOrder = null) => {
     if (skipPersistRef.current) return;
+    const hasDialog = dialogOrder != null && String(dialogOrder).trim() !== '';
     storage.storeStory(
       {
         ...screenStartBaseRef.current,
         ...overrides,
-        cachedIndex: { story: 0, screen, scrollOffset: 0, path: [] },
+        cachedIndex: { story: 0, screen, scrollOffset: 0, path: hasDialog ? [dialogOrder] : [] },
       },
       'continueStory'
     );
@@ -425,21 +435,17 @@ function StoryScreen({ route }) {
       const targetCh = chapterListRef.current.find(
         (c) => String(c?.id) === String(targetChapterId)
       );
-      // 換章/換場次前把「繼續觀看」改寫成目標章節起點（先記第 0 場；確切落點場次要等新畫面
-      // 抓到場次清單才換算得出，由 persistLanding 於落點確定後覆寫）。不再先刪除：刪掉後到
-      // 新畫面推進第一段之前完全沒有紀錄，此時關掉自動播放或離開，進度就整筆消失。
+      // 換章/換場次前「繼續觀看」維持現有紀錄（停在選項那一句），不先改寫成目標章節：
+      // 目標場次在新章場次清單中的位置要等新畫面抓到清單才換算得出，此刻只能記「第 0 場」，
+      // 在這段載入期間離開，回來會落在目標章第一場第一句——既不是跳過去的那句，也可能是別場。
+      // 留著選項那一句，回來至少是最後真正讀到的地方；落點確定後由新畫面的 persistLanding
+      // 改寫成目標場次與那一句。也不可先刪除：刪掉後到新畫面寫入前完全沒有紀錄。
       // 存檔落點被夾回（skipPersistRef 已為 true）時維持原本的清除行為；
-      // 但保護中的收費範圍進度（paidProgressRef）不刪不改，留給解鎖後接回。
+      // 保護中的收費範圍進度（paidProgressRef）不刪不改，留給解鎖後接回。
       if (paidProgressRef.current) {
         console.log('[StoryScreen] 換章：保留收費範圍的既有進度，不改寫繼續觀看');
       } else if (skipPersistRef.current) {
         storage.deleteStory({ storyId }, 'continueStory');
-      } else {
-        storeScreenStart(0, {
-          chapterId: targetChapterId,
-          read_range_end: targetCh?.read_range_end ?? read_range_end,
-          free_open: targetCh?.free_open ?? free_open,
-        });
       }
       skipPersistRef.current = true; // 抑制本畫面離開時的保底存檔，避免把舊章進度寫回
       rawNavigation.replace(routes.STORY, {
@@ -859,7 +865,8 @@ function StoryScreen({ route }) {
       choseRef.current = true;
       hasRecordedReadRef.current = false;    // 換場次重新計一次閱讀
       scrollOffsetRef.current = 0;            // 換場次重置捲動基準，避免沿用上一場次的 offset
-      storeScreenStart(targetScreen);         // 先記新場次起點，避免未推進就離開時退回上一場
+      // 先記目標場次與那一句，避免內容載入期間就離開時退回上一場、或落在該場第一句
+      storeScreenStart(targetScreen, undefined, dialogPart);
       setStory([]);
       setIndex({ story: initStoryIdx, screen: targetScreen });
       return;
@@ -1466,8 +1473,8 @@ function StoryScreen({ route }) {
 
       let rebuilt;
       if (Array.isArray(r.path) && r.path.length) {
-        const byOrder = new Map(queryInfo.content.map((c) => [String(c.order), c]));
-        rebuilt = r.path.map((o) => byOrder.get(String(o))).filter(Boolean);
+        const byOrder = new Map(queryInfo.content.map((c) => [orderKey(c.order), c]));
+        rebuilt = r.path.map((o) => byOrder.get(orderKey(o))).filter(Boolean);
       }
       // 無造訪路徑（舊版存檔）→ 退回線性還原到 index.story
       if (!rebuilt || !rebuilt.length) {
@@ -1758,6 +1765,8 @@ function StoryScreen({ route }) {
         // （非主鍵 id），需以 order 比對才能對到實際場次（對齊 resolveScreeningIndexByOrder /
         // CMS screeningIdByOrder）。此處 screeningsList 為本地剛組好的清單，故就地比對 order。
         // 並把 targetDialogId（對話 order）交給「待定位」機制於內容載入後消化。
+        // 落點是否就是選項指定的場次（找不到時落點退回夾住的場次，那句對話不在這一場）
+        let landedOnTargetScreen = targetScreeningId == null;
         if (targetScreeningId != null) {
           const ti = screeningsList.findIndex((s) =>
             ordersEqual(s?.order, targetScreeningId)
@@ -1772,16 +1781,20 @@ function StoryScreen({ route }) {
             landingScreenIndex: ti >= 0 ? ti : landingScreen,
             screeningOrders: screeningsList.map((s) => s?.order),
           });
-          if (ti >= 0) landingScreen = ti;
+          if (ti >= 0) {
+            landingScreen = ti;
+            landedOnTargetScreen = true;
+          }
         }
         if (targetDialogId != null) {
           pendingDialogRef.current = targetDialogId;
         }
-        // 跨章節跳轉重掛（persistLanding）：落點場次至此才確定 → 補寫一次落點起點存檔，
-        // 覆寫跳轉當下先記的「第 0 場」。只寫一次：之後的進度交給翻頁即存。
+        // 跨章節跳轉重掛（persistLanding）：落點場次至此才確定 → 補寫一次落點存檔，
+        // 覆寫跳轉前留著的「選項那一句」（見 jumpTo）。只寫一次：之後的進度交給翻頁即存。
         if (persistLanding && !landingPersistedRef.current && screeningsList.length) {
           landingPersistedRef.current = true;
-          storeScreenStart(landingScreen);
+          // 連同跳過去的那一句一起記：內容載入、定位前就離開，回來也落在那一句
+          storeScreenStart(landingScreen, undefined, landedOnTargetScreen ? targetDialogId : null);
         }
         const screenData = screeningsList[landingScreen];
 

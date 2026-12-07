@@ -224,24 +224,41 @@ function Book(props) {
     } catch (e) {
       snapshot = [];
     }
-    // 快照為空（例如重新登入後尚未進過首頁）→ 改即時查書店清單；仍取不到才視為狀態未知、放行。
-    // 不可一看到空快照就放行：那會連持有都不查，已收回的付費書可直接從存檔續看。
+    // 快照為空（例如重新登入後尚未進過首頁）→ 改即時查書店清單。
     if (!Array.isArray(snapshot) || snapshot.length === 0) {
       snapshot = (await getBookstoreList()) ?? [];
-      if (snapshot.length === 0) return true;
+    }
+    // 書店清單仍取不到：在架狀態未知 → 不以「下架」擋人（可見性 fail-open），但持有照查。
+    // 舊版在這裡直接放行、連持有都不查：已收回的付費書、紀錄又在付費範圍時，故事頁只會默默把
+    // 落點夾回試閱最後一場，不會跳「無法繼續閱讀」。
+    const shelfKnown = Array.isArray(snapshot) && snapshot.length > 0;
+    const entry = shelfKnown
+      ? snapshot.find((b) => Number(b?.storyListId) === Number(bookId))
+      : null;
+    if (shelfKnown) {
+      const onShelf = !!entry && entry.isActive !== false;
+      if (!onShelf) {
+        // 下架／刪除：不能再看
+        showAlert(translate('cannotContinueReadingTitle'), translate('bookUnavailable'));
+        return false;
+      }
     }
 
-    const entry = snapshot.find((b) => Number(b?.storyListId) === Number(bookId));
-    const onShelf = !!entry && entry.isActive !== false;
-    if (!onShelf) {
-      // 下架／刪除：不能再看
-      showAlert(translate('cannotContinueReadingTitle'), translate('bookUnavailable'));
+    // 價格：書店清單為準；取不到時用書本資料裡的價格（首頁已併入書店價格，存檔也帶著）。
+    // 兩邊都沒有就判斷不了是不是付費書——付費書此時放行會漏掉收回檢查，免費書又不能當付費書擋，
+    // 故比照持有狀態未知：說明無法確認、留在原頁、不動存檔，恢復連線後再點一次即可。
+    const price = shelfKnown
+      ? entry.priceCoins
+      : priceCoins ?? savedRecord?.storyData?.priceCoins;
+    if (!shelfKnown && price == null) {
+      console.warn('[Book] 書店清單取不到、也沒有價格資料 → 無法判斷是否付費書，擋下續看：', bookId);
+      showAlert(translate('cannotContinueReadingTitle'), translate('bookOwnershipCheckFailed'));
       return false;
     }
 
     // 付費書：以伺服器 entitlements 權威判斷持有；被移除書單者需重新購買。
     // resolveBookOwnership 在權威結果為「未持有」時會再確認一次，避免單次誤判就跳授權失效。
-    const isPaid = Number(entry.priceCoins) > 0;
+    const isPaid = Number(price) > 0;
     if (isPaid) {
       const { ids: ownedIds, authoritative, owned, refunded, errorMessage } = await resolveBookOwnership(bookId);
       // 持有狀態「未知」（entitlements 取不到：離線／逾時／非 2xx）時不放行，連本機快取的持有

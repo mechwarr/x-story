@@ -26,6 +26,13 @@ const fetchChapterList = async (storyId, bookLang) => {
   );
 };
 
+// 對話 order 的比對鍵：純數字去掉前導零（'015' 與 '15' 同一鍵），與 StoryScreen 還原時同一規則。
+// 選項跳轉寫進紀錄的 order 來自 choiceNext，寫法不一定補零。
+const orderKey = (order) => {
+  const o = String(order ?? '').trim();
+  return /^\d+$/.test(o) ? String(Number(o)) : o;
+};
+
 // 判斷紀錄所在場次是否已讀完。回傳：
 //  'partial'  → 還沒讀完（或含待選選項），應原樣續讀
 //  'done'     → 已讀到場次最後一句，應進下一場
@@ -44,8 +51,8 @@ const getSceneProgress = async ({ storyId, chapterId, screen, path }) => {
   )
     .slice()
     .sort((a, b) => a.order - b.order);
-  const lastOrder = String(path[path.length - 1]);
-  const lastIdx = content.findIndex((c) => String(c?.order) === lastOrder);
+  const lastOrder = orderKey(path[path.length - 1]);
+  const lastIdx = content.findIndex((c) => orderKey(c?.order) === lastOrder);
   const last = content[lastIdx];
   const next = content[lastIdx + 1];
   if (lastIdx < 0 || !next || last?.choice1Content) {
