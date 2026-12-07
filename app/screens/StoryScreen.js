@@ -1545,8 +1545,9 @@ function StoryScreen({ route }) {
   }, [story]);
 
   // 捲動控制：
-  //  - 還原階段（restorePinActive）：「黏底」——最後一段（上次閱讀的最後一行）貼齊視窗底，等同
-  //    scrollToEnd。不用 scrollToIndex：虛擬化下最後一段多半尚未量測，呼叫會失敗而停在上方。
+  //  - 還原階段（restorePinActive）：「黏底」——最後一段（上次閱讀的最後一行）貼齊視窗底，
+  //    以實際內容總高減可視高度捲到底（見 pinToBottomIfRestoring）。scrollToIndex／scrollToEnd
+  //    都靠格子量測推算，還原當下多半還沒量到，會停在上方。
   //    黏底期間每次內容尺寸變化（項目掛載、圖片／影片載入撐高）與清單版面變化都重新貼底，
   //    直到下列任一情形才解除：
   //      1. 使用者開始拖曳（onScrollBeginDrag）——捲動交還手勢；
@@ -1561,9 +1562,19 @@ function StoryScreen({ route }) {
     restorePinRef.current = false;
     setRestorePinActive(false);
   }, []);
-  // 黏底中才貼底（供 FlatList 事件呼叫）
+  // 清單實際量到的高度：onContentSizeChange 給的內容總高、onLayout 給的可視高度。
+  const listContentHeightRef = useRef(0);
+  const listViewportHeightRef = useRef(0);
+  // 黏底中才貼底（供 FlatList 事件呼叫）。
+  // 不用 FlatList.scrollToEnd：它的落點是由「各段格子的量測」推算（最後一格 offset＋length），
+  // 還原時整批段落剛掛上、格子的 onLayout 常晚於內容尺寸事件處理，此時尚無任何量測、
+  // 平均段高為 0，算出的落點就是 0——畫面停在場次第一句，看起來像沒接回上次那句
+  //（12/07 實機錄影：繼續觀看回來停在場次開頭，最後讀的兩段都在畫面外）。
+  // 改用事件直接給的內容總高與可視高度計算，與格子量測時序無關。
   const pinToBottomIfRestoring = useCallback(() => {
-    if (restorePinRef.current) flatlistRef.current?.scrollToEnd({ animated: false });
+    if (!restorePinRef.current) return;
+    const offset = Math.max(0, listContentHeightRef.current - listViewportHeightRef.current);
+    flatlistRef.current?.scrollToOffset({ offset, animated: false });
   }, []);
   // 保險上限：使用者既不拖曳也不推進時，黏底最多維持這麼久，之後才載入的媒體不再拉動畫面
   useEffect(() => {
@@ -1583,7 +1594,8 @@ function StoryScreen({ route }) {
         return undefined;
       }
       prevStoryLength.current = story.length; // 先對齊，避免還原後誤判為「新增段落」又捲一次
-      flatlistRef.current?.scrollToEnd({ animated: false });
+      // 此刻重建段落還沒排版，量到的仍是舊高度；真正貼底由隨後的 onContentSizeChange 完成。
+      pinToBottomIfRestoring();
       return undefined;
     }
 
@@ -1602,7 +1614,7 @@ function StoryScreen({ route }) {
     }
     prevStoryLength.current = story.length;
     return undefined;
-  }, [story, restorePinActive, releaseRestorePin]);
+  }, [story, restorePinActive, releaseRestorePin, pinToBottomIfRestoring]);
 
   // 自動播放：開啟後每 autoPlaySeconds 秒推進一段（等同點一下畫面）。
   //  - 尚未開始或剛換到新場次（story 為 null）→ 自動推進到本場次第一段，毋須手動先點一下。
@@ -1850,12 +1862,18 @@ function StoryScreen({ route }) {
               // 即時記錄目前捲動位置，供翻頁即存與離開保底存檔寫入（不還原到舊位置覆蓋當下）
               scrollOffsetRef.current = e.nativeEvent.contentOffset.y;
             }}
-            // 還原時一次渲染完重建的段落（一場最多幾十段）：scrollToEnd 依實際量到的高度，
-            // 不用預設首批 10 段＋估算高度——估得比實際矮時，貼底落點會偏上。
+            // 還原時一次渲染完重建的段落（一場最多幾十段）：內容總高才是實際高度，
+            // 不是預設首批 10 段＋其餘段落的估算高度——估得比實際矮時，貼底落點會偏上。
             initialNumToRender={Math.max(10, restoredCountRef.current)}
-            // 黏底中：內容尺寸變化（項目掛載、圖片／影片載入撐高）與清單版面變化都重新貼底
-            onContentSizeChange={pinToBottomIfRestoring}
-            onLayout={pinToBottomIfRestoring}
+            // 一律記下實際高度；黏底中：內容尺寸變化（項目掛載、圖片／影片載入撐高）與清單版面變化都重新貼底
+            onContentSizeChange={(_w, h) => {
+              listContentHeightRef.current = h;
+              pinToBottomIfRestoring();
+            }}
+            onLayout={(e) => {
+              listViewportHeightRef.current = e.nativeEvent.layout.height;
+              pinToBottomIfRestoring();
+            }}
             onScrollBeginDrag={() => {
               // 使用者開始拖曳 → 立即解除黏底，把捲動主導權還給手勢。
               if (restorePinRef.current) releaseRestorePin();
