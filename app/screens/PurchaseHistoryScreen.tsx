@@ -62,7 +62,7 @@ function formatPriceWithCurrency(priceText: string, currencyCode: string): strin
   return `${priceText} (${CURRENCY_DISPLAY_CODES[currencyCode] ?? currencyCode})`;
 }
 
-// 將 IAP 收據轉換為 UI 顯示格式（名稱與金額取自同一筆商店商品，語系與幣別由商店決定）
+// 將 IAP 收據轉換為 UI 顯示格式：金額與幣別取自商店；名稱既有 6 筆金幣包依 App 語系取固定名稱，其餘取商店名稱
 function convertReceiptToPurchase(receipt: IapReceipt, backendNames: Record<string, string>): Purchase {
   const productName = iapService.getProductName(receipt.productId, backendNames);
   // 交易金額：收據不含金額，依 productId 取商店目前的顯示價格（含幣別符號）

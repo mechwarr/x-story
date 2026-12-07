@@ -6,8 +6,11 @@
  * 一律以後端 api/coin-packs 為單一真實來源。後台新增品項（並在 Google Play Console /
  * App Store Connect 建好同名商品）即可直接上架，不需要改 code 重新發版。
  *
- * 唯一例外是 iosIapSkuMapping 內既有的 6 筆歷史 SKU 對照（item_001↔item_01…），
- * 那是當初命名不一致造成的遺留；新品項請在後端與商店後台使用「完全相同」的 productId。
+ * 例外有兩個，都只限既有的 6 筆金幣包（item_001～006／item_01～06）：
+ * - iosIapSkuMapping 的歷史 SKU 對照（item_001↔item_01…），是當初命名不一致造成的遺留；
+ *   新品項請在後端與商店後台使用「完全相同」的 productId。
+ * - i18n/iapProductNames 的固定多語系名稱：商店名稱不跟 App 語系，這 6 筆改依 App 語系顯示。
+ *   新品項不必加進去，名稱照舊取商店回傳。
  */
 
 import { Platform } from 'react-native';

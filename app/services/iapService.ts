@@ -33,12 +33,14 @@ import {
 import { appStoreSkuToBackendProductId } from '../utils/iosIapSkuMapping';
 import { backendProductIdToStoreSku } from '../utils/iapCatalog';
 import { formatStorePrice } from '../utils/priceFormat';
+import { getFixedProductName } from '../i18n/iapProductNames';
 
 /**
  * 商店／後端商品 ID。
- * 品項清單一律由後端 api/coin-packs 動態決定，App 不再維護固定的 PRODUCT_IDS／
- * PRODUCT_MAP／PRODUCT_NAMES：金幣數與 bonus 取自後端金幣包，名稱與價格取自商店回傳的
- * Product 物件，因此後台新增品項即可上架，不需改 code 發版。
+ * 品項清單一律由後端 api/coin-packs 動態決定，App 不維護固定的 PRODUCT_IDS／PRODUCT_MAP：
+ * 金幣數與 bonus 取自後端金幣包，價格取自商店回傳的 Product 物件，後台新增品項即可上架。
+ * 名稱：既有六個金幣包依 App 語系取固定名稱（i18n/iapProductNames.ts），
+ * 其餘品項取商店回傳的名稱，不需改 code 發版。
  */
 export type ProductId = string;
 
@@ -81,7 +83,8 @@ function stripStoreAppNameSuffix(title: string): string {
  * 取商店商品的「純商品名稱」。
  * Android 的 name／iOS 的 displayName 是不含應用程式名的商品名，優先使用；
  * 兩者都缺時才退回 title，並剝掉應用程式名稱尾綴。
- * 商城卡片、購買成功彈窗等所有顯示商品名稱的地方都應使用此函式，確保名稱一致。
+ * 顯示名稱時要先查 getFixedProductName（既有 6 筆金幣包依 App 語系的固定名稱），查無才用此函式，
+ * 商城卡片與各紀錄頁的名稱才會一致（紀錄頁經 iapService.getProductName 已含這個順序）。
  */
 export function resolveStoreProductName(product: Product): string {
   const raw = product as any;
@@ -1195,13 +1198,15 @@ class IAPService {
   }
 
   /**
-   * 根據產品 ID 取得產品名稱（從平台產品列表，語系由商店決定）
+   * 根據產品 ID 取得產品名稱。
+   * 優先序：六個既有金幣包的固定名稱（依 App 語系）→ 商店名稱（語系由商店決定）→ 後端名稱 → 產品 ID
    * @param productId - 商店 SKU 或後端 productId
    * @param fallbackNames - 商店查無此商品時才用的後端金幣包名稱
    * @returns 產品名稱，如果都找不到則返回產品 ID
    */
   getProductName(productId: string, fallbackNames: Record<string, string> = {}): string {
-    // 僅回傳平台顯示名稱，不使用本地硬編碼名稱
+    const fixedName = getFixedProductName(productId);
+    if (fixedName) return fixedName;
     const product = this.findCachedProduct(productId);
     const storeName = product ? resolveStoreProductName(product) : '';
     if (storeName) return storeName;
@@ -1370,13 +1375,17 @@ class IAPService {
       console.log('[iapService]   獲得金幣:', verificationResult.coinsAdded);
       console.log('[iapService]   訊息:', verificationResult.message);
       
-      // 僅從緩存的平台產品列表取得產品名稱（iOS 可能為 item_01，與後端 item_001 並存）
+      // 名稱優先取六個既有金幣包的固定名稱（依 App 語系），其餘才取快取的平台商品
+      // （iOS 可能為 item_01，與後端 item_001 並存）
       const cachedProduct =
         this.findCachedProduct(storeProductId) ?? this.findCachedProduct(productIdForBackend);
       const productName =
-        (cachedProduct ? resolveStoreProductName(cachedProduct) : '') || storeProductId || '商品';
-      
-      console.log('[iapService] 商品名稱（從平台取得）:', productName);
+        getFixedProductName(storeProductId) ||
+        (cachedProduct ? resolveStoreProductName(cachedProduct) : '') ||
+        storeProductId ||
+        '商品';
+
+      console.log('[iapService] 商品名稱:', productName);
       console.log('[iapService] ============================================');
       
       return {

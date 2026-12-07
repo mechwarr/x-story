@@ -26,6 +26,7 @@ import useResponsive from '../hook/useResponsive';
 import ScreenTopBar from '../components/ScreenTopBar';
 import NoDataRetryView from '../components/NoDataRetryView';
 import { type ProductId, resolveStoreProductName } from '../services/iapService';
+import { getFixedProductName } from '../i18n/iapProductNames';
 import { useCoins } from '../store/coinContext';
 import {
   currentPlatformCode,
@@ -217,7 +218,8 @@ export default function ShopScreen() {
       items.push({
         id: `${pid}`,
         title: product.title, // 平台顯示名稱（多國語系）
-        name: resolveStoreProductName(product) || pid, // 僅用平台產品名稱，不用後端回傳
+        // 六個既有金幣包依 App 語系取固定名稱；其餘用平台產品名稱，不用後端回傳
+        name: getFixedProductName(pid) || resolveStoreProductName(product) || pid,
         coins,                 // 後端
         bonus,                 // 後端
         priceUsd: price,       // 商店（僅供數值用途）
