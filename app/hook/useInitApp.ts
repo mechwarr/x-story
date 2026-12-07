@@ -1,6 +1,6 @@
 // hooks/useInitApp.ts
 import { useEffect, useState } from 'react';
-import { Platform, AppState, InteractionManager } from 'react-native';
+import { Platform, AppState } from 'react-native';
 import { showAlert } from "../components/CustomAlert";
 import tokenStorage from '../auth/Storage';
 import {initLanguageByLoginStatus} from '../i18n/initLanguage';
@@ -143,10 +143,11 @@ export default function useInitApp(
 
       // ✅ 初始化微信 SDK（僅在 iOS 平台）
       // 優先執行 Bridge 初始化，成功後才初始化 WeChatModule
-      // 使用 InteractionManager 確保在應用完全啟動後再初始化
+      // 用 requestIdleCallback 等應用啟動的工作告一段落再初始化
+      // （RN 0.88 已移除 InteractionManager，官方建議改用 requestIdleCallback）
       if (Platform.OS === 'ios') {
         // 等待下一個事件循環，確保 Bridge 有時間初始化
-        InteractionManager.runAfterInteractions(() => {
+        requestIdleCallback(() => {
           // 再等待一小段時間，確保 Bridge 完全初始化
           setTimeout(() => {
             console.log('[useInitApp] 開始初始化微信 SDK（Bridge 優先）...');

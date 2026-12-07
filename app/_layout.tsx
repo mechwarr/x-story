@@ -169,7 +169,7 @@ function RootLayoutContent() {
 
       // 當應用從背景恢復到前景時
       if (
-        appState.current.match(/inactive|background/) &&
+        appState.current?.match(/inactive|background/) &&
         nextAppState === 'active'
       ) {
         console.log('[RootLayout] 🔄 應用已喚醒，檢查是否需要刷新 token...');
