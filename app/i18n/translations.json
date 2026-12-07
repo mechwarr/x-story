@@ -459,6 +459,16 @@
         "zh-CN": "开始阅读",
         "en": "Start Reading"
     },
+    "accessRestoredTitle": {
+        "zh-TW": "已恢復閱讀權限",
+        "zh-CN": "已恢复阅读权限",
+        "en": "Access Restored"
+    },
+    "accessRestoredMessage": {
+        "zh-TW": "此故事已可閱讀完整內容，\n將回到您的閱讀進度",
+        "zh-CN": "此故事已可阅读完整内容，\n将回到您的阅读进度",
+        "en": "You can now read the full story.\nTaking you back to where you left off."
+    },
     "purchaseFailedTitle": {
         "zh-TW": "購買失敗",
         "zh-CN": "购买失败",

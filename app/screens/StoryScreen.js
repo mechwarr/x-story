@@ -24,7 +24,7 @@ import Chat from '../components/chat/Chat';
 import storage from '../storage/storage';
 import { recordCoinOrderBook } from '../storage/coinOrderBooks';
 import Storage, { DEFAULT_AUTO_PLAY_SECONDS } from '../auth/Storage';
-import { useRoute, useNavigation } from '@react-navigation/native';
+import { useRoute, useNavigation, useIsFocused } from '@react-navigation/native';
 import _ from 'lodash';
 import apiclient, { bookDataBaseUrl } from '../config/apiClient';
 import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
@@ -116,6 +116,9 @@ function StoryScreen({ route }) {
   // 自動續章用：useGuardedNavigate 只提供 navigate，章節接續需要 replace（原地重掛
   // StoryScreen、不堆疊返回鍵），因此另取原生 navigation 物件。
   const rawNavigation = useNavigation();
+  // 側邊選單切到別頁時本畫面不會卸載（仍在 HOME stack 裡）：回前景的持有確認照樣會跑，
+  // 持有權變化的跳窗要等使用者回到本畫面才處理，不可疊在別頁上。
+  const isFocused = useIsFocused();
   const router = useRoute();
   const { ms } = useResponsive();
   const {
@@ -232,10 +235,13 @@ function StoryScreen({ route }) {
     targetDialogId ?? '-',
   ].join('|');
   const mountedEntryRef = useRef(entrySignature);
+  // 已送出原地重掛：舊實例即將卸載，持有權變化的處理（跳窗、回首頁、重掛）一律交給新實例。
+  const replacingRef = useRef(false);
   useEffect(() => {
     if (mountedEntryRef.current === entrySignature) return;
     mountedEntryRef.current = entrySignature;
     console.log('[StoryScreen] 收到新的入口參數（舊實例仍在 stack）→ 原地重掛套用新還原點:', entrySignature);
+    replacingRef.current = true;
     // replace 會先觸發舊實例的 beforeRemove（保底存檔寫回「離開時」的進度）再重新掛載。
     rawNavigation.replace(routes.STORY, router.params);
   }, [entrySignature, rawNavigation, router.params]);
@@ -264,7 +270,12 @@ function StoryScreen({ route }) {
   // 但不可再推進剩餘劇情」。一旦試閱耗盡即設 true，封鎖所有 onPressOption 推進；
   // 購買成功會 replace/navigate 重掛畫面，此 ref 自然重置。
   const storyLockedRef = useRef(false);
+  // 閱讀中被收回且停在付費範圍：已跳「無法繼續閱讀」、確定後回首頁。
+  // 其他閘門（整本上鎖的解鎖列、試閱範圍未設定的警告）不再插手，避免同時疊出第二個視窗。
+  const leavingForRevokeRef = useRef(false);
   const [showPurchaseOverlay, setShowPurchaseOverlay] = useState(false);
+  const showPurchaseOverlayRef = useRef(false);
+  showPurchaseOverlayRef.current = showPurchaseOverlay;
   // 按「解鎖」先收起解鎖列再跳確認視窗（iOS 兩個 Modal 疊不上去，見 useCloseModalThen）。
   // 收起時不清「待購買後跳轉」目標（買成後要用），沒買成由 handlePurchaseStory 自己清。
   const { closeThen: closePurchaseOverlayThen, onDismiss: onPurchaseOverlayDismiss } =
@@ -994,12 +1005,28 @@ function StoryScreen({ route }) {
 
   // 以伺服器 entitlements 為權威判斷持有：被移除書單（撤銷授權）的付費書會回到未購買狀態、
   // 觸發試閱截斷與購買閘門（需求 10）。線上失敗時退回本地快取，避免誤擋合法持有者。
-  // wasOwnedRef：記錄前一次的持有結果，用來只在「先前持有、現在被撤銷」時主動跳購買提示，
-  // 避免一開始就未持有（正在試閱）者被誤跳。
+  // wasOwnedRef：前一次的持有結果（狀態未知時沿用已知的「已持有」）。
   const wasOwnedRef = useRef(false);
+  // 上一次「權威確認」的持有結果（略過狀態未知）：'owned'／'notOwned'／null（還沒確認過）。
+  // 用來認出「停在本頁時權限被恢復」（後台重新給書）：notOwned → owned。
+  const lastConfirmedOwnershipRef = useRef(null);
+  // CMS 舊型退款（擁有權還在、標註已退款）：提示文字要與繼續觀看守門一致（見 Book.canContinueOwned）。
+  const refundedRef = useRef(false);
+  // 停在本頁時權限被恢復的處理（定義在下方，需要用到購買後的重掛流程）；以 ref 呼叫，
+  // 不把它列入 verifyOwnership 的 deps——否則 verifyOwnership 參考一變，進場確認就會重跑。
+  const handleAccessRestoredRef = useRef(() => {});
+  // verifyOwnership 是非同步的：回來時本畫面可能已被 replace 掉，此時不可再跳窗或重掛。
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
   const verifyOwnership = useCallback(async () => {
     // 權威結果為「未持有」時 resolveBookOwnership 會再確認一次，避免單次誤判就把已購者鎖住。
-    const { ids, authoritative, owned: ownedByList } = await resolveBookOwnership(storyId);
+    const { ids, authoritative, owned: ownedByList, refunded } = await resolveBookOwnership(storyId);
+    if (unmountedRef.current) return;
     // 持有狀態「未知」（entitlements 取不到：離線／逾時／非 2xx）時不把已知的「已持有」
     // 降級成未持有——否則一次網路失敗就會把已購買者當成試閱者：場次被 read_range_end 截斷、
     // 存檔落點被夾回試閱範圍尾，並跳出購買覆蓋層。
@@ -1009,17 +1036,20 @@ function StoryScreen({ route }) {
     console.log('[StoryScreen] 持有權確認 →', {
       storyId: Number(storyId), owned, authoritative, canPreview, roleLevel, priceCoins: Number(priceCoins), ownedIds: ids,
     });
+    const restored = authoritative && ownedByList && lastConfirmedOwnershipRef.current === 'notOwned';
+    // 不在畫面上（側邊選單切到別頁）時先不處理恢復，也不記成已確認：回到本畫面（focus）再確認一次才處理。
+    const deferRestore = restored && !rawNavigation.isFocused();
+    if (authoritative && !deferRestore) lastConfirmedOwnershipRef.current = ownedByList ? 'owned' : 'notOwned';
+    refundedRef.current = !!refunded;
     setIsBookPurchased(owned);
     setNotOwnedConfirmed(authoritative && !owned);
     setPurchaseChecked(true);
-    // 主動跳購買提示僅在「權威確認被撤銷」時觸發，狀態未知不打擾閱讀。
-    if (authoritative && wasOwnedRef.current && !owned && !canPreview && Number(priceCoins) > 0) {
-      // 閱讀途中被移除書單：鎖住推進並跳出購買提示（沿用現有購買覆蓋層）。
-      storyLockedRef.current = true;
-      setShowPurchaseOverlay(true);
-    }
     wasOwnedRef.current = owned;
-  }, [storyId, canPreview, priceCoins]);
+    // 閱讀途中被移除書單：不在這裡一律上鎖——依當下位置處理（免費範圍照常讀、付費範圍跳提示回首頁），
+    // 見下方「閱讀中被收回書單」effect。
+    // 停在本頁時權限被恢復：場次清單、推進鎖、解鎖列都還是未持有時的樣子，要重掛才讀得到完整內容。
+    if (restored && !deferRestore && !canPreview && Number(priceCoins) > 0) handleAccessRestoredRef.current();
+  }, [storyId, canPreview, priceCoins, rawNavigation]);
 
   // 進入本書時先確認一次持有（wasOwnedRef 初值 false，不會主動跳提示）。
   useEffect(() => {
@@ -1043,10 +1073,16 @@ function StoryScreen({ route }) {
   // 閱讀中被收回書單（失去閱讀權限）：fetchData 刻意不因持有狀態改變重跑（避免購買後把閱讀位置重設），
   // 場次清單仍是持有時的完整版。只靠 storyLockedRef 鎖住推進不夠——場次切換器換場會解鎖，
   // 試閱內的選項跳轉、場次結尾換場也都以這份清單判斷，會一路讀進付費場次。
-  // 這裡把清單截回與進入時相同的可讀範圍（limitToReadableScreenings）；若當下停在付費場次，
-  // 同時保住那筆進度（不覆寫，解鎖後「開始閱讀」接回）。一開始就未持有時 fetchData 已截好 → 長度相同、不動。
+  // 依當下位置處理（與繼續觀看守門 Book.canContinueOwned 同一套規則）：
+  //  - 停在付費範圍：跳「無法繼續閱讀」，確定後回首頁。進度不覆寫、不刪，恢復權限後從繼續觀看接回。
+  //  - 停在免費範圍：照常閱讀，只把清單截回與進入時相同的可讀範圍（limitToReadableScreenings），
+  //    讀到試閱尾端時照試閱流程跳解鎖列。
+  // 一開始就未持有時 fetchData 已截好 → 長度相同、不動。
   useEffect(() => {
     if (!purchaseChecked || !roleChecked || !trialChecked) return;
+    if (leavingForRevokeRef.current || replacingRef.current) return;
+    // 不在畫面上時先不處理（isFocused 列入 deps，回到本畫面時再判斷）
+    if (!isFocused) return;
     const list = queryInfo.screenings;
     if (!Array.isArray(list)) return;
     const readable = limitToReadableScreenings(list, {
@@ -1060,8 +1096,23 @@ function StoryScreen({ route }) {
     if (readable.length >= list.length) return;
     console.log('[StoryScreen] 閱讀中失去閱讀權限 → 場次清單截回可讀範圍：', list.length, '→', readable.length,
       '（目前場次', index.screen, '）');
-    // 停在付費場次：先同步停存檔（紀錄要非同步讀出來才能記進 paidProgressRef），避免這段空檔被覆寫
-    if (index.screen >= readable.length) skipPersistRef.current = true;
+    if (index.screen >= readable.length) {
+      // 停在付費範圍。先同步停存檔與推進（紀錄要非同步讀出來才能記進 paidProgressRef），
+      // 避免跳窗這段空檔被覆寫；自動播放也關掉，不在提示背後繼續推進。
+      skipPersistRef.current = true;
+      storyLockedRef.current = true;
+      leavingForRevokeRef.current = true;
+      setIsAutoPlay(false);
+      rememberPaidProgress({ readableCount: readable.length, truncated: true });
+      // 清單不截：要離開了，截了反而會觸發「本章播畢」流程（跳解鎖列／接下一章）。
+      showAlert(
+        translate('cannotContinueReadingTitle'),
+        translate(refundedRef.current ? 'bookRefundedRepurchaseBlocked' : 'bookNeedsUnlock'),
+        [{ text: translate('ok'), onPress: () => navigateHome(rawNavigation) }],
+        { cancelable: false }
+      );
+      return;
+    }
     rememberPaidProgress({ readableCount: readable.length, truncated: true });
     // 截斷不改變前段場次（slice），目前場次若仍在可讀範圍內，內容不必重抓：
     // 同步內容鍵的清單參考，否則 fetchStories 會重抓同一場次並 setStory([])，劇情只剩一句。
@@ -1083,6 +1134,8 @@ function StoryScreen({ route }) {
     priceCoins,
     index.screen,
     rememberPaidProgress,
+    rawNavigation,
+    isFocused,
   ]);
 
   // 安全網：非章節選單入口（如「繼續觀看」）進入試閱章節時，
@@ -1090,6 +1143,7 @@ function StoryScreen({ route }) {
   // 章節選單入口已在 ChapterItem 先攔截，購買後則為完整內容、不受此限。
   useEffect(() => {
     if (!purchaseChecked || !roleChecked || !trialChecked) return;
+    if (leavingForRevokeRef.current) return;
     if (free_open !== '開放' || isBookPurchased) return;
     // role >= 5（小編／管理員）：試閱未設範圍時仍可直接觀看完整內容（read_range_end ≤ 0 時
     // 截斷條件本就為 false、不截斷），故不受此安全網攔截。
@@ -1118,6 +1172,9 @@ function StoryScreen({ route }) {
   // 免費書（priceCoins <= 0）無從購買，鎖了會變死路 → 不鎖。
   useEffect(() => {
     if (!purchaseChecked || !roleChecked || !trialChecked) return;
+    if (leavingForRevokeRef.current) return;
+    // 不在畫面上時先不跳：閱讀中被收回要先經上方 effect 依位置判斷（它在回到本畫面時才處理）
+    if (!isFocused) return;
     if (isBookPurchased || canPreview) return;
     if (isChapterBook && !notOwnedConfirmed) return;
     if (!free_open || free_open === '開放') return; // 旗標未解析出來時不誤鎖
@@ -1134,6 +1191,7 @@ function StoryScreen({ route }) {
     canPreview,
     free_open,
     priceCoins,
+    isFocused,
   ]);
 
   // 關閉購買覆蓋層：一併清掉「待購買後跳轉」目標，避免之後（如試閱播畢）再次購買時誤跳。
@@ -1141,6 +1199,89 @@ function StoryScreen({ route }) {
     pendingJumpRef.current = null;
     setShowPurchaseOverlay(false);
   }, []);
+
+  // 取得閱讀權限後（購買成功的「開始閱讀」、停在本頁時後台恢復權限）重掛本頁，換成完整場次。
+  // 落點優先序：
+  //  1. 收費範圍有既有進度（見 paidProgressRef）→ 接回那筆，優先於畫面當下位置與選項跳轉：
+  //     這次只是為了解鎖重讀試閱，真正讀到的地方是那筆紀錄。紀錄本身未被覆寫，直接重掛即可。
+  //  2. 選項跳轉被擋下（pendingJumpRef）→ 接續到原本要去的章節/場次/對話。
+  //  3. 畫面當下的位置（試閱播畢＝第一個付費場次開頭；場次中途＝目前那一句）。
+  //  4. 畫面判定不了 → 依閱讀紀錄進「下一個該讀的場次」（見 startReadingService）。
+  const resumeAfterUnlock = useCallback(async () => {
+    const paidProgress = paidProgressRef.current;
+    if (paidProgress) {
+      pendingJumpRef.current = null;
+      skipPersistRef.current = true;
+      console.log('[startReading] 接回收費範圍的既有進度 →', paidProgress.cachedIndex);
+      rawNavigation.replace(routes.STORY, {
+        ...paidProgress,
+        storyData: storyData ?? paidProgress.storyData,
+        name,
+        author,
+      });
+      return;
+    }
+    if (pendingJumpRef.current) {
+      const jump = pendingJumpRef.current;
+      pendingJumpRef.current = null;
+      jumpTo(jump);
+      return;
+    }
+    // 抑制離開保底存檔，避免重掛前又寫回舊位置。
+    skipPersistRef.current = true;
+    // 先寫進繼續觀看再重掛：重掛後立刻離開也不會遺失進度。
+    const spot = resolveCurrentReadingSpot();
+    if (spot) {
+      const record = { ...screenStartBaseRef.current, cachedIndex: spot };
+      console.log('[startReading] 依畫面當下位置接續 →', spot);
+      await storage.storeStory(record, 'continueStory');
+      rawNavigation.replace(routes.STORY, { ...record, name, author });
+      return;
+    }
+    const params = await resolveStartReadingParams({
+      storyId,
+      storyData,
+      nochapter,
+      name,
+      author,
+      fallback: { chapterId, read_range_end, free_open },
+    });
+    if (!params) {
+      navigation.navigate(routes.CHAPTER, { name, author, storyId, storyData });
+      return;
+    }
+    rawNavigation.replace(routes.STORY, params);
+  }, [rawNavigation, storyData, name, author, jumpTo, resolveCurrentReadingSpot, storyId, nochapter, chapterId, read_range_end, free_open, navigation]);
+
+  // 停在本頁時權限被恢復（後台重新給書；App 內購買走 handlePurchaseStory，不經這裡）：
+  // 場次清單仍是試閱截斷版（fetchData 刻意不因持有改變重抓）、推進鎖與解鎖列也還在，
+  // 讀到試閱尾端會卡住。告知後比照購買成功重掛（resumeAfterUnlock）：
+  // 收費範圍有既有進度就回到那個場次與對話，否則接畫面當下那一句。
+  // 本來就沒被擋住（本章沒被截斷、沒上鎖、沒有保護中的進度或待跳轉）時不打擾——持有狀態已更新，
+  // 之後換章等判斷會直接放行。
+  handleAccessRestoredRef.current = () => {
+    // 正要因收回離開（已跳「無法繼續閱讀」）或正在原地重掛：不再插手，回到本書時由繼續觀看接回。
+    if (leavingForRevokeRef.current || replacingRef.current) return;
+    const { readableCount, screeningsTotal } = readingSpotRef.current;
+    const truncated = typeof screeningsTotal === 'number' && readableCount < screeningsTotal;
+    if (!truncated && !storyLockedRef.current && !paidProgressRef.current && !pendingJumpRef.current) return;
+    console.log('[StoryScreen] 停在本頁時恢復閱讀權限 → 告知後重掛', {
+      truncated, locked: storyLockedRef.current, paidProgress: paidProgressRef.current?.cachedIndex ?? null,
+    });
+    setIsAutoPlay(false);
+    const notify = () =>
+      showAlert(
+        translate('accessRestoredTitle'),
+        translate('accessRestoredMessage'),
+        [{ text: translate('ok'), onPress: resumeAfterUnlock }],
+        // 重掛是取得完整場次的唯一途徑：點外部關閉會留在截斷版場次。
+        { cancelable: false }
+      );
+    // 解鎖列開著時先收起再跳窗（iOS 兩個 Modal 疊不上去，見 useCloseModalThen）。
+    // 收起不清待跳轉目標：resumeAfterUnlock 要用。
+    if (showPurchaseOverlayRef.current) closePurchaseOverlayThen(notify);
+    else notify();
+  };
 
   const handlePurchaseStory = useCallback(async () => {
     // 購買相關視窗（確認購買／解鎖成功）一律顯示「主選單標題」main_menu_title，與金幣紀錄同源；
@@ -1210,67 +1351,16 @@ function StoryScreen({ route }) {
                 // 記下訂單↔書籍對照：金幣紀錄只拿得到 ORDER 編號，只有此刻知道它對應哪本書
                 await recordCoinOrderBook(result.orderId, result.storyListId ?? storyId);
                 await syncPurchasedStoryIds();
+                // 先記成已持有：之後回前景的持有確認才不會把這次購買誤認成「後台恢復權限」而再跳一次窗。
+                wasOwnedRef.current = true;
+                lastConfirmedOwnershipRef.current = 'owned';
                 setIsBookPurchased(true);
                 setShowPurchaseOverlay(false);
                 showAlert(
                   translate('unlockSuccessTitle'),
                   // 用 ?? 而非 ||：後端明確回 coinsSpent: 0（沒扣款）時照實顯示 0，不可退回書價
                   translate('purchaseSuccessMessage', { name: bookTitle, coins: result.coinsSpent ?? priceCoins }),
-                  [
-                    {
-                      text: translate('startReading'),
-                      onPress: async () => {
-                        // 收費範圍有既有進度（見 paidProgressRef）→ 接回那筆，優先於畫面當下位置與選項跳轉：
-                        // 這次只是為了解鎖重讀試閱，真正讀到的地方是那筆紀錄。紀錄本身未被覆寫，直接重掛即可。
-                        const paidProgress = paidProgressRef.current;
-                        if (paidProgress) {
-                          pendingJumpRef.current = null;
-                          skipPersistRef.current = true;
-                          console.log('[startReading] 接回收費範圍的既有進度 →', paidProgress.cachedIndex);
-                          rawNavigation.replace(routes.STORY, {
-                            ...paidProgress,
-                            storyData: storyData ?? paidProgress.storyData,
-                            name,
-                            author,
-                          });
-                          return;
-                        }
-                        // 若購買是由選項跳轉被擋下觸發的 → 接續到原本要去的章節/場次/對話。
-                        if (pendingJumpRef.current) {
-                          const jump = pendingJumpRef.current;
-                          pendingJumpRef.current = null;
-                          jumpTo(jump);
-                          return;
-                        }
-                        // 抑制離開保底存檔，避免重掛前又寫回舊位置。
-                        skipPersistRef.current = true;
-                        // 優先用畫面當下的位置（試閱播畢＝第一個付費場次開頭；場次中途＝目前那一句），
-                        // 先寫進繼續觀看再重掛：重掛後立刻離開也不會遺失進度。
-                        const spot = resolveCurrentReadingSpot();
-                        if (spot) {
-                          const record = { ...screenStartBaseRef.current, cachedIndex: spot };
-                          console.log('[startReading] 依畫面當下位置接續 →', spot);
-                          await storage.storeStory(record, 'continueStory');
-                          rawNavigation.replace(routes.STORY, { ...record, name, author });
-                          return;
-                        }
-                        // 畫面判定不了時，依閱讀紀錄進「下一個該讀的場次」（見 startReadingService）。
-                        const params = await resolveStartReadingParams({
-                          storyId,
-                          storyData,
-                          nochapter,
-                          name,
-                          author,
-                          fallback: { chapterId, read_range_end, free_open },
-                        });
-                        if (!params) {
-                          navigation.navigate(routes.CHAPTER, { name, author, storyId, storyData });
-                          return;
-                        }
-                        rawNavigation.replace(routes.STORY, params);
-                      },
-                    },
-                  ],
+                  [{ text: translate('startReading'), onPress: resumeAfterUnlock }],
                   // 開始閱讀是購買後唯一的重掛入口：點外部關閉會留在截斷版場次、無法繼續閱讀。
                   { cancelable: false }
                 );
@@ -1285,7 +1375,7 @@ function StoryScreen({ route }) {
         },
       ]
     );
-  }, [storyId, priceCoins, coins, name, navigation, rawNavigation, refreshCoins, storyData, author, nochapter, chapterId, read_range_end, free_open, jumpTo, resolveCurrentReadingSpot]);
+  }, [storyId, priceCoins, coins, name, navigation, refreshCoins, storyData, resumeAfterUnlock]);
 
   // 進入場次、對話內容首次載入時寫入一次閱讀紀錄
   useEffect(() => {
