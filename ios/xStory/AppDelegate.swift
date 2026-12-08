@@ -1,10 +1,15 @@
-import Expo
+internal import Expo
 import FBSDKCoreKit
 import React
 import ReactAppDependencyProvider
 
-@UIApplicationMain
-public class AppDelegate: ExpoAppDelegate {
+// SDK 58 起改用 UIScene 生命週期（iOS 27 SDK 要求）：
+// - 視窗建立與啟動 React Native 改由 SceneDelegate（ExpoAppSceneDelegate）負責，這裡只建立 factory。
+// - 場景收到的 URL／Universal Link 會由 ExpoAppSceneDelegate 轉送回本類別的
+//   application(_:open:options:) 與 application(_:continue:restorationHandler:)，
+//   並在之後自行通知 RCTLinkingManager，所以這兩個覆寫不再呼叫 RCTLinkingManager。
+@main
+class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
   var window: UIWindow?
 
   var reactNativeDelegate: ExpoReactNativeFactoryDelegate?
@@ -20,25 +25,18 @@ public class AppDelegate: ExpoAppDelegate {
 
     reactNativeDelegate = delegate
     reactNativeFactory = factory
-    bindReactNativeFactory(factory)
-
-#if os(iOS) || os(tvOS)
-    window = UIWindow(frame: UIScreen.main.bounds)
-    factory.startReactNative(
-      withModuleName: "main",
-      in: window,
-      launchOptions: launchOptions)
-#endif
 
     ApplicationDelegate.shared.application(
       application,
       didFinishLaunchingWithOptions: launchOptions
     )
 
+    // The window is created and React Native is started by `SceneDelegate` under the
+    // scene-based life cycle (required by the iOS 27 SDK).
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  // Linking API
+  // Linking API（Facebook、微信登入回呼；由 SceneDelegate 轉送進來）
   public override func application(
     _ app: UIApplication,
     open url: URL,
@@ -51,20 +49,18 @@ public class AppDelegate: ExpoAppDelegate {
       annotation: options[.annotation]
     )
     let wxHandled = WeChatModule.shared()?.handleOpenURL(url) ?? false
-    let rnHandled = RCTLinkingManager.application(app, open: url, options: options)
     let expoHandled = super.application(app, open: url, options: options)
-    return fbHandled || wxHandled || rnHandled || expoHandled
+    return fbHandled || wxHandled || expoHandled
   }
 
-  // Universal Links
+  // Universal Links（微信 applinks:xstudio-mclub.url.tw；由 SceneDelegate 轉送進來）
   public override func application(
     _ application: UIApplication,
     continue userActivity: NSUserActivity,
     restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
   ) -> Bool {
     let wxHandled = WeChatModule.shared()?.handleOpenUniversalLink(userActivity) ?? false
-    let result = RCTLinkingManager.application(application, continue: userActivity, restorationHandler: restorationHandler)
-    return super.application(application, continue: userActivity, restorationHandler: restorationHandler) || result || wxHandled
+    return super.application(application, continue: userActivity, restorationHandler: restorationHandler) || wxHandled
   }
 }
 

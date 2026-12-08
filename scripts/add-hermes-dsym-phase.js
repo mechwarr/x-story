@@ -47,13 +47,19 @@ function addHermesDSYMPhase() {
     const phaseName = 'Generate Hermes dSYM';
 
     // Prebuilt Hermes xcframework 通常不含獨立 dSYM；對已嵌入的 binary 執行 dsymutil
+    // RN 0.82+（Expo SDK 55+）的 Hermes 改名為 hermesvm.framework，保留舊名作為後備
     const shellScript = `# Prebuilt Hermes often ships without a separate dSYM; generate from the embedded binary.
-HERMES_BIN="\${TARGET_BUILD_DIR}/\${FRAMEWORKS_FOLDER_PATH}/hermes.framework/hermes"
+# RN 0.82+ renamed hermes.framework to hermesvm.framework; keep the old name as a fallback.
+HERMES_NAME=hermesvm
+if [ ! -f "\${TARGET_BUILD_DIR}/\${FRAMEWORKS_FOLDER_PATH}/\${HERMES_NAME}.framework/\${HERMES_NAME}" ]; then
+  HERMES_NAME=hermes
+fi
+HERMES_BIN="\${TARGET_BUILD_DIR}/\${FRAMEWORKS_FOLDER_PATH}/\${HERMES_NAME}.framework/\${HERMES_NAME}"
 if [ ! -f "$HERMES_BIN" ]; then
   echo "warning: Hermes binary not found at $HERMES_BIN (skipping dSYM)"
   exit 0
 fi
-OUT_DSYM="\${DWARF_DSYM_FOLDER_PATH}/hermes.framework.dSYM"
+OUT_DSYM="\${DWARF_DSYM_FOLDER_PATH}/\${HERMES_NAME}.framework.dSYM"
 rm -rf "$OUT_DSYM"
 dsymutil "$HERMES_BIN" -o "$OUT_DSYM"
 `;
