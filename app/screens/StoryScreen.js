@@ -1103,6 +1103,32 @@ function StoryScreen({ route }) {
     };
   }, [rawNavigation, verifyOwnership]);
 
+  // 離開閱讀頁（左上角「‹ 書名」）：iOS 沒有實體返回鍵，左滑返回又不好發現，改由這裡先確認再離開。
+  //  - 確認窗開著時暫停自動播放，避免劇情在背後繼續推進；取消（含點外部關閉）恢復原本狀態。
+  //  - 離開＝回上一頁，與左滑返回一致（章節列表、首頁…）；沒有上一頁時回首頁。
+  //  - 進度不必另外存：離開會觸發 beforeRemove 的保底存檔（保護中的收費範圍進度照樣不覆寫）。
+  // 左滑返回與 Android 實體返回鍵維持直接離開、不跳確認（手勢做完才跳窗很突兀）。
+  const confirmLeave = useCallback(() => {
+    const wasAutoPlay = isAutoPlayRef.current;
+    if (wasAutoPlay) setIsAutoPlay(false);
+    showAlert(translate('leaveReadingTitle'), translate('leaveReadingMessage'), [
+      {
+        text: translate('cancel'),
+        style: 'cancel',
+        onPress: () => {
+          if (wasAutoPlay) setIsAutoPlay(true);
+        },
+      },
+      {
+        text: translate('leaveReadingConfirm'),
+        onPress: () => {
+          if (rawNavigation.canGoBack()) rawNavigation.goBack();
+          else navigateHome(rawNavigation);
+        },
+      },
+    ]);
+  }, [rawNavigation]);
+
   // 閱讀中被收回且停在付費範圍 → 導到免費範圍（2026-12-10：取代原本「無法繼續閱讀」→ 回首頁）：
   //  - 有落點（最後的免費範圍位置，或免費範圍最前面）：原地 replace 重掛到該處。新實例依未持有截斷場次，
   //    停在付費範圍的主紀錄由 paidProgressRef 保護、不被試閱閱讀覆寫。
@@ -1907,6 +1933,7 @@ function StoryScreen({ route }) {
           config={queryInfo.config}
           isAutoPlay={isAutoPlay}
           onToggleAutoPlay={() => setIsAutoPlay((v) => !v)}
+          onPressTitle={confirmLeave}
         />
         <Pressable
           onPress={_.debounce(() => onPressOption(null), 200)}

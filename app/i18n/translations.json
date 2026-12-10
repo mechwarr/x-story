@@ -409,6 +409,21 @@
         "zh-CN": "无法确认此故事的解锁状态，\n请稍后再试",
         "en": "We couldn't verify your access to this story.\nPlease try again later."
     },
+    "leaveReadingTitle": {
+        "zh-TW": "離開閱讀",
+        "zh-CN": "离开阅读",
+        "en": "Leave Story"
+    },
+    "leaveReadingMessage": {
+        "zh-TW": "確定要離開嗎？\n閱讀進度已自動保存",
+        "zh-CN": "确定要离开吗？\n阅读进度已自动保存",
+        "en": "Are you sure you want to leave?\nYour progress has been saved."
+    },
+    "leaveReadingConfirm": {
+        "zh-TW": "離開",
+        "zh-CN": "离开",
+        "en": "Leave"
+    },
     "freeRangeNotSet": {
         "zh-TW": "此故事尚未設置免費範圍場次位置",
         "zh-CN": "此故事尚未设置免费范围场次位置",
