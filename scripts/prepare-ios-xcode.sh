@@ -200,8 +200,10 @@ echo -e "${BLUE}   Entry file: ${ENTRY_FILE}${NC}\n"
 # Xcode 專案引用的是 ios/main.jsbundle，所以生成到這個位置
 JSBUNDLE_OUTPUT="ios/main.jsbundle"
 
-# 使用 react-native bundle 生成 jsbundle（適用於 Expo 專案）
-npx react-native bundle \
+# 使用 Expo CLI 的 export:embed 生成 jsbundle（與 Xcode／Gradle 建置階段使用的指令相同）
+# SDK 58 起 expo-modules-core 安裝在 expo/node_modules 底下，只有 Expo CLI 的解析器找得到，
+# 改用 `npx react-native bundle` 會出現「Unable to resolve module expo-modules-core」
+npx expo export:embed \
     --platform ios \
     --dev false \
     --entry-file "$ENTRY_FILE" \

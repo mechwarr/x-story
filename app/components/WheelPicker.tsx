@@ -45,7 +45,8 @@ export default function WheelPicker({
   visibleCount = 5,
   fontSize,
 }: Props) {
-  const scrollRef = useRef<ScrollView>(null);
+  // RN 0.88 起元件型別與實例型別分開，ref 要用實例型別（ComponentRef）才有 scrollTo。
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   /** 目前捲動位置對應的索引。用來區分「使用者自己滾出來的」與「外部值變更」，
    *  避免在慣性捲動途中被 effect 重新 scrollTo 而互相打架。 */
   const settledIndexRef = useRef(-1);

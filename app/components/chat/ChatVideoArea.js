@@ -1,6 +1,7 @@
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useRef, useState, useCallback, useEffect } from 'react';
 import { View, StyleSheet, Pressable, Modal, Dimensions } from 'react-native';
-import { Video } from 'expo-av';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import { useEventListener } from 'expo';
 import Slider from '@react-native-community/slider';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import colors from '../../config/colors';
@@ -14,11 +15,20 @@ const screenWidth = Dimensions.get('window').width;
 const DEFAULT_ASPECT_RATIO = 16 / 9;
 // 對話影片縮圖基準寬（手機），平板以 ms() 統一放大；維持在聊天欄內的小尺寸。
 const VIDEO_BASE_WIDTH = 256;
+// 進度條更新頻率（秒）。expo-video 預設不送 timeUpdate，要設定間隔才會送。
+const TIME_UPDATE_INTERVAL = 0.25;
+
+// 從 expo-video 的影片軌取得寬高比；取不到回傳 null。
+function aspectRatioOf(track) {
+  const w = track?.size?.width;
+  const h = track?.size?.height;
+  return w && h ? w / h : null;
+}
 
 // 對話影片（LINE 式流程）：
 //  1) 聊天欄內顯示「小縮圖（首幀）+ 白色三角播放鈕」，不播放。
 //  2) 點縮圖 → 放大成全螢幕黑底(colors.dark)容器、影片以完整螢幕寬置中，自動開始播放；
-//     底部有可拖曳的進度條（讀 positionMillis/durationMillis，拖曳可 seek）。
+//     底部有可拖曳的進度條（讀 currentTime/duration，單位秒，拖曳可 seek）。
 //  3) 點全螢幕影片任一處 → 縮回小縮圖（暫停）。播畢亦自動縮回。
 // 全螢幕影片走單一播放管理 mediaPlayer（同時只播一個對象）。
 function ChatVideoArea({ videoMsg }) {
@@ -26,59 +36,30 @@ function ChatVideoArea({ videoMsg }) {
   const videoUrl = apiclient.currentBaseUrl() + 'images/update/' + videoMsg;
   const thumbWidth = ms(VIDEO_BASE_WIDTH);
 
-  const fsVideo = useRef(null);
+  // 縮圖用的 player：只載入顯示首幀，不播放。
+  const thumbPlayer = useVideoPlayer(videoUrl);
   const [aspectRatio, setAspectRatio] = useState(DEFAULT_ASPECT_RATIO);
   const [isFullscreen, setIsFullscreen] = useState(false);
   // 全螢幕影片期間跳出的全域 Alert（如登入過期），iOS 上改用原生 Alert（見 CustomAlert useAlertsOverModal）
   useAlertsOverModal(isFullscreen);
-  const [duration, setDuration] = useState(0);
-  const [position, setPosition] = useState(0);
-  // 拖曳中：暫停以 status 回寫進度，避免拇指與播放位置互相拉扯跳動。
-  const seekingRef = useRef(false);
 
   // 取得原片實際比例，讓縮圖高度貼合影片、降低上下黑邊。
-  const onReadyForDisplay = useCallback((e) => {
-    const w = e?.naturalSize?.width;
-    const h = e?.naturalSize?.height;
-    if (w && h) setAspectRatio(w / h);
-  }, []);
+  useEventListener(thumbPlayer, 'sourceLoad', ({ availableVideoTracks }) => {
+    const ratio = aspectRatioOf(availableVideoTracks?.[0]);
+    if (ratio) setAspectRatio(ratio);
+  });
+  useEventListener(thumbPlayer, 'videoTrackChange', ({ videoTrack }) => {
+    const ratio = aspectRatioOf(videoTrack);
+    if (ratio) setAspectRatio(ratio);
+  });
 
   const openFullscreen = useCallback(() => {
-    setPosition(0);           // 每次開啟從頭播放
-    setIsFullscreen(true);
+    setIsFullscreen(true);    // 全螢幕 player 每次開啟重新建立 → 從頭播放
   }, []);
 
   const closeFullscreen = useCallback(() => {
-    fsVideo.current?.pauseAsync?.().catch(() => {});
-    mediaPlayer.release();    // 停止並釋放目前播放對象
-    setIsFullscreen(false);
-  }, []);
-
-  // 全螢幕影片載入完成 → 自動播放（交由單一播放管理，先停其他對象）。
-  const onFsLoad = useCallback(() => {
-    mediaPlayer.playVideo(fsVideo);
-  }, []);
-
-  const onPlaybackStatusUpdate = useCallback((status) => {
-    if (!status?.isLoaded) return;
-    if (typeof status.durationMillis === 'number') setDuration(status.durationMillis);
-    if (!seekingRef.current && typeof status.positionMillis === 'number') {
-      setPosition(status.positionMillis);
-    }
-    if (status.didJustFinish) {
-      closeFullscreen();      // 播畢自動縮回小縮圖
-    }
-  }, [closeFullscreen]);
-
-  const onSlidingStart = useCallback(() => {
-    seekingRef.current = true;
-  }, []);
-  const onValueChange = useCallback((v) => {
-    setPosition(v); // 拖曳中即時更新拇指位置
-  }, []);
-  const onSlidingComplete = useCallback((v) => {
-    fsVideo.current?.setPositionAsync?.(v).catch(() => {});
-    seekingRef.current = false;
+    mediaPlayer.release();    // 停止並釋放目前播放對象（暫停全螢幕影片）
+    setIsFullscreen(false);   // 卸載全螢幕 player，由 expo-video 自動釋放
   }, []);
 
   return (
@@ -86,12 +67,14 @@ function ChatVideoArea({ videoMsg }) {
       {/* 縮圖：小尺寸、近黑底、首幀 + 白色三角鈕；點擊放大到全螢幕 */}
       <Pressable onPress={openFullscreen}>
         <View style={[styles.thumb, { width: thumbWidth }]}>
-          <Video
+          <VideoView
+            player={thumbPlayer}
             style={[styles.thumbVideo, { width: thumbWidth, aspectRatio }]}
-            source={{ uri: videoUrl }}
-            resizeMode="contain"
-            shouldPlay={false}
-            onReadyForDisplay={onReadyForDisplay}
+            contentFit="contain"
+            nativeControls={false}
+            // 聊天列表會捲動且縮圖有圓角，Android 用 TextureView 才能正確裁切
+            surfaceType="textureView"
+            pointerEvents="none"
           />
           <View style={styles.playOverlay} pointerEvents="none">
             {/* 白色播放鈕加黑色陰影/描邊：避免遇到同為白色背景的影片首幀時被吃色而看不見。 */}
@@ -112,38 +95,91 @@ function ChatVideoArea({ videoMsg }) {
         onRequestClose={closeFullscreen}
         supportedOrientations={['portrait', 'landscape']}
       >
-        <View style={styles.fsContainer}>
-          {/* 點影片任一處 → 縮回小縮圖（進度條為兄弟層，不受影響） */}
-          <Pressable style={styles.fsPress} onPress={closeFullscreen}>
-            <Video
-              ref={fsVideo}
-              style={styles.fsVideo}
-              source={{ uri: videoUrl }}
-              resizeMode="contain"
-              shouldPlay={false}
-              onLoad={onFsLoad}
-              onPlaybackStatusUpdate={onPlaybackStatusUpdate}
-            />
-          </Pressable>
-
-          {/* 底部可拖曳進度條（貼齊全螢幕黑底容器底部） */}
-          <View style={styles.fsProgress} pointerEvents="box-none">
-            <Slider
-              style={styles.slider}
-              minimumValue={0}
-              maximumValue={duration > 0 ? duration : 1}
-              value={position}
-              onSlidingStart={onSlidingStart}
-              onValueChange={onValueChange}
-              onSlidingComplete={onSlidingComplete}
-              minimumTrackTintColor={colors.white}
-              maximumTrackTintColor="rgba(255,255,255,0.35)"
-              thumbTintColor={colors.white}
-            />
-          </View>
-        </View>
+        {isFullscreen && <FullscreenVideo videoUrl={videoUrl} onClose={closeFullscreen} />}
       </Modal>
     </>
+  );
+}
+
+// 全螢幕播放器：只在 Modal 開啟時掛載，player 隨之建立與釋放。
+function FullscreenVideo({ videoUrl, onClose }) {
+  const player = useVideoPlayer(videoUrl, (p) => {
+    p.timeUpdateEventInterval = TIME_UPDATE_INTERVAL;
+  });
+  const [duration, setDuration] = useState(0);
+  const [position, setPosition] = useState(0);
+  // 拖曳中：暫停以 timeUpdate 回寫進度，避免拇指與播放位置互相拉扯跳動。
+  const seekingRef = useRef(false);
+  const startedRef = useRef(false);
+
+  // 載入完成 → 自動播放（交由單一播放管理，先停其他對象）。
+  const handleReady = useCallback(() => {
+    if (player.duration > 0) setDuration(player.duration);
+    if (startedRef.current) return;
+    startedRef.current = true;
+    mediaPlayer.playVideo(player);
+  }, [player]);
+
+  useEventListener(player, 'statusChange', ({ status }) => {
+    if (status === 'readyToPlay') handleReady();
+  });
+  // 掛上監聽前就已載入完成的保險。
+  useEffect(() => {
+    if (player.status === 'readyToPlay') handleReady();
+  }, [player, handleReady]);
+  useEventListener(player, 'sourceLoad', ({ duration: d }) => {
+    if (d > 0) setDuration(d);
+  });
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+    if (!seekingRef.current) setPosition(currentTime);
+  });
+  // 播畢自動縮回小縮圖
+  useEventListener(player, 'playToEnd', () => {
+    onClose();
+  });
+
+  const onSlidingStart = useCallback(() => {
+    seekingRef.current = true;
+  }, []);
+  const onValueChange = useCallback((v) => {
+    setPosition(v); // 拖曳中即時更新拇指位置
+  }, []);
+  const onSlidingComplete = useCallback((v) => {
+    try {
+      player.currentTime = v;
+    } catch (e) {}
+    seekingRef.current = false;
+  }, [player]);
+
+  return (
+    <View style={styles.fsContainer}>
+      {/* 點影片任一處 → 縮回小縮圖（進度條為兄弟層，不受影響） */}
+      <Pressable style={styles.fsPress} onPress={onClose}>
+        <VideoView
+          player={player}
+          style={styles.fsVideo}
+          contentFit="contain"
+          nativeControls={false}
+          pointerEvents="none"
+        />
+      </Pressable>
+
+      {/* 底部可拖曳進度條（貼齊全螢幕黑底容器底部） */}
+      <View style={styles.fsProgress} pointerEvents="box-none">
+        <Slider
+          style={styles.slider}
+          minimumValue={0}
+          maximumValue={duration > 0 ? duration : 1}
+          value={position}
+          onSlidingStart={onSlidingStart}
+          onValueChange={onValueChange}
+          onSlidingComplete={onSlidingComplete}
+          minimumTrackTintColor={colors.white}
+          maximumTrackTintColor="rgba(255,255,255,0.35)"
+          thumbTintColor={colors.white}
+        />
+      </View>
+    </View>
   );
 }
 

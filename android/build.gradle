@@ -1,12 +1,9 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 
-def KOTLIN_VERSION = (findProperty("KOTLIN_VERSION") ?: "2.1.20") as String
-def AGP_VERSION    = (findProperty("AGP_VERSION")    ?: "8.8.2")  as String
-
-// 必須在 apply "expo-root-project" 之前設定：該外掛只在 ext 尚未定義時才套用預設值（35）
-ext.compileSdkVersion = (findProperty("COMPILE_SDK_VERSION") ?: "36") as Integer
-ext.targetSdkVersion  = (findProperty("TARGET_SDK_VERSION")  ?: "36") as Integer
-ext.buildToolsVersion = (findProperty("BUILD_TOOLS_VERSION") ?: "36.0.0") as String
+// SDK 58 起 AGP／Kotlin／compileSdk／targetSdk／buildTools 版本改由 React Native 的
+// libs.versions.toml（經 expo-root-project）統一提供：AGP 9.2.1、Kotlin 2.2.0、
+// compileSdk 37、targetSdk 36、buildTools 37.0.0。若要覆寫，請在 gradle.properties 設定
+// android.kotlinVersion／android.compileSdkVersion／android.targetSdkVersion／android.buildToolsVersion。
 
 buildscript {
   repositories {
@@ -14,33 +11,25 @@ buildscript {
     mavenCentral()
   }
   dependencies {
-    classpath("com.android.tools.build:gradle:${AGP_VERSION}")
-    classpath("com.facebook.react:react-native-gradle-plugin")
-    classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${KOTLIN_VERSION}")
+    classpath('com.android.tools.build:gradle')
+    classpath('com.facebook.react:react-native-gradle-plugin')
+    def kotlinVersion = findProperty('android.kotlinVersion')
+    classpath(kotlinVersion ? "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion" : 'org.jetbrains.kotlin:kotlin-gradle-plugin')
   }
 }
 
 // 鎖定 Google Sign-In 使用的 play-services-auth 版本，避免與其他依賴衝突導致閃退
 ext.googlePlayServicesAuthVersion = '21.3.0'
 
-// React Native Android AAR 來源（直接用相對路徑，不使用 settings.gradle 的 providers.exec）
-def reactNativeAndroidDir = file("$rootDir/../node_modules/react-native/android")
-
 allprojects {
   repositories {
-    // 讓 Gradle 能從 node_modules 解析 RN 的 AAR
-    maven { url reactNativeAndroidDir }
-    // 若專案使用 JSC，可保留（Hermes 時可略）
-    maven { url "$rootDir/../node_modules/jsc-android/dist" }
-
     google()
     mavenCentral()
-    maven { url "https://www.jitpack.io" }
+    maven { url 'https://www.jitpack.io' }
     // 添加微信 SDK 可能的 Maven 倉庫
     maven { url "https://repo1.maven.org/maven2/" }
   }
 }
 
-// Expo 與 RN 頂層外掛（保持你原本設定）
 apply plugin: "expo-root-project"
 apply plugin: "com.facebook.react.rootproject"

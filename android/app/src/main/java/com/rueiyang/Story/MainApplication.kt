@@ -6,53 +6,43 @@ import android.util.Log
 
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
-import com.facebook.react.ReactHost
-import com.facebook.react.ReactNativeHost
+import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.ReactPackage
-import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.load
-import com.facebook.react.defaults.DefaultReactNativeHost
-import com.facebook.react.soloader.OpenSourceMergedSoMapping
-import com.facebook.soloader.SoLoader
+import com.facebook.react.ReactHost
+import com.facebook.react.common.ReleaseLevel
+import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint
 
 import com.facebook.FacebookSdk
 import com.facebook.appevents.AppEventsLogger
 
 import expo.modules.ApplicationLifecycleDispatcher
-import expo.modules.ReactNativeHostWrapper
+import expo.modules.ExpoReactHostFactory
 
 // ✅ 使用自定義的微信原生模組
 import com.rueiyang.story.WeChatPackage
 
+// SDK 58（RN 0.88）起不再有 ReactNativeHost／ReactNativeHostWrapper，改由 ExpoReactHostFactory 建立 ReactHost。
 class MainApplication : Application(), ReactApplication {
 
-  override val reactNativeHost: ReactNativeHost = ReactNativeHostWrapper(
-    this,
-    object : DefaultReactNativeHost(this) {
+  override val reactHost: ReactHost by lazy {
+    ExpoReactHostFactory.getDefaultReactHost(
+      context = applicationContext,
+      packageList = buildPackages()
+    )
+  }
 
-      // 等同 Java 的 protected List<ReactPackage> getPackages()
-      override fun getPackages(): List<ReactPackage> {
-        val packages = PackageList(this).packages.toMutableList()
-        // ✅ 安全地添加微信原生模組
-        try {
-          packages.add(WeChatPackage())
-          Log.d("MainApplication", "✅ WeChatPackage 已成功添加")
-        } catch (e: Exception) {
-          Log.e("MainApplication", "❌ 添加 WeChatPackage 失敗: ${e.message}", e)
-          e.printStackTrace()
-          // 繼續執行，不讓微信模組初始化失敗阻止應用啟動
-        }
-        return packages
-      }
-
-      override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"
-      override fun getUseDeveloperSupport(): Boolean = BuildConfig.DEBUG
-      override val isNewArchEnabled: Boolean = BuildConfig.IS_NEW_ARCHITECTURE_ENABLED
-      override val isHermesEnabled: Boolean = BuildConfig.IS_HERMES_ENABLED
+  private fun buildPackages(): List<ReactPackage> {
+    val packages = PackageList(this).packages.toMutableList()
+    // ✅ 安全地添加微信原生模組
+    try {
+      packages.add(WeChatPackage())
+      Log.d("MainApplication", "✅ WeChatPackage 已成功添加")
+    } catch (e: Exception) {
+      Log.e("MainApplication", "❌ 添加 WeChatPackage 失敗: ${e.message}", e)
+      // 繼續執行，不讓微信模組初始化失敗阻止應用啟動
     }
-  )
-
-  override val reactHost: ReactHost
-    get() = ReactNativeHostWrapper.createReactHost(applicationContext, reactNativeHost)
+    return packages
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -73,16 +63,13 @@ class MainApplication : Application(), ReactApplication {
       // 繼續執行，不讓 Facebook SDK 初始化失敗阻止應用啟動
     }
 
-    try {
-      SoLoader.init(this, OpenSourceMergedSoMapping)
-      if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
-        load()
-      }
-      ApplicationLifecycleDispatcher.onApplicationCreate(this)
-    } catch (e: Exception) {
-      Log.e("MainApplication", "Error initializing SoLoader or New Architecture: ${e.message}", e)
-      // 記錄錯誤但不阻止應用啟動
+    DefaultNewArchitectureEntryPoint.releaseLevel = try {
+      ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
+    } catch (e: IllegalArgumentException) {
+      ReleaseLevel.STABLE
     }
+    loadReactNative(this)
+    ApplicationLifecycleDispatcher.onApplicationCreate(this)
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
