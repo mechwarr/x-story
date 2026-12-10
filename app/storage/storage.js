@@ -8,7 +8,8 @@ import tokenStorage from '../auth/Storage';
 // （登出不刪除這些鍵，見 deleteAllStorage）。帳號 id 取自 profile（api/users/me）並快取於
 // SecureStore；未登入／取不到時退回裝置層級的匿名命名空間（__anon__），自我修復於下次取得 id。
 
-const READING_KEY_PREFIXES = ['continueStory', 'finishStory'];
+// freeSpotStory：每本書「最後的免費範圍位置」（見 services/freeRangeLanding），同屬閱讀紀錄。
+const READING_KEY_PREFIXES = ['continueStory', 'finishStory', 'freeSpotStory'];
 
 // 登出時「不」清除的鍵前綴：閱讀紀錄，以及金幣紀錄用的訂單↔書籍對照
 // （對照表是購買當下才拿得到的事實，清掉就再也還原不了，見 storage/coinOrderBooks）。

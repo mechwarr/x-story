@@ -7,13 +7,12 @@ import {
   Dimensions,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import axios from 'axios';
 import { showAlert } from '../CustomAlert';
 import routes from '../../navigations/routes';
 import navigateHome from '../../navigations/navigateHome';
 import AppText from '../AppText';
 import colors from '../../config/colors';
-import apiclient, { bookDataBaseUrl } from '../../config/apiClient';
+import apiclient from '../../config/apiClient';
 import { isTabletWidth, getUiScale } from '../../config/responsive';
 import { translate, coinCountLabel } from '../../i18n/i18n';
 import { toColor, toFontWeight } from '../../config/normalizeStyle';
@@ -22,6 +21,7 @@ import { purchaseStoryWithCoins, getEffectiveRoleLevel, getBookstoreList } from 
 import { canPreviewAll } from '../../config/roles';
 import { resolveBookOwnership, isRefundedOwnedBook } from '../../services/bookAccessService';
 import { resolveStartReadingParams } from '../../services/startReadingService';
+import { isSpotFreeNow, resolveFreeRangeLanding } from '../../services/freeRangeLanding';
 import { getOrCreateIdempotencyKey, clearIdempotencyKey } from '../../config/idempotencyKeyCache';
 import { useCoins } from '../../store/coinContext';
 import storage from '../../storage/storage';
@@ -153,61 +153,53 @@ function Book(props) {
     });
   };
 
-  // 取後端現況的試閱設定列：分章節書查該章（chapter 表），不分章節書查本書（nochapter 表）。
-  // nochapter 一律即時查：存檔帶的 nochapter 是存檔當下的快照，且本表僅有 All 端點可用。
-  const fetchCurrentTrialRow = async (savedChapterId) => {
-    const bookId = props.storyId ?? id;
-    if (hasChapter) {
-      const res = await axios.get(`${apiclient.currentBaseUrl()}api/v1/admin/chapter/${bookId}`);
-      return (Array.isArray(res?.data) ? res.data : []).find(
-        (c) => Number(c?.id) === Number(savedChapterId)
-      );
-    }
-    const res = await axios.get(bookDataBaseUrl + 'api/v1/admin/nochapter');
-    return (Array.isArray(res?.data) ? res.data : []).find(
-      (e) => Number(e?.storyid) === Number(bookId)
-    );
-  };
-
   // 存檔落點「現在」是否仍在免費試閱範圍內。一律以後端現況的試閱設定判斷，不採信存檔裡的
   // free_open / read_range_end——那是存檔當下寫的，後台之後可能把試閱關閉。
   // 為什麼非查不可：分章節書的付費保護全靠章節選單的鎖頭，故事頁的「整本上鎖」分支帶
   // !isChapterBook，對「已關閉試閱的章節」不會截斷也不會上鎖。若放行一筆指向已關閉章節的
   // 舊存檔，那一章就會整章免費讀完。
-  // 回傳 true（仍在免費範圍）／false（不在，或試閱已關閉、章節已不存在）／
+  // 回傳 true（仍在免費範圍）／false（不在，或試閱已關閉、章節已不存在；再次回味沒有落點也是 false）／
   // null（試閱設定查詢失敗，狀態未知）。未知時呼叫端同樣擋下（守的是付費內容），
   // 但要說「無法確認」而不是「授權已失效」——網路不穩時曾讓試閱讀者突然看到授權失效（1104 審稿）。
-  const isSavedSpotStillFree = async (record) => {
-    const savedChapterId = record?.chapterId;
-    const savedScreen = Number(record?.cachedIndex?.screen);
-    if (!Number.isFinite(savedScreen)) return false;
-    if (hasChapter && savedChapterId == null) return false;
-    try {
-      const row = await fetchCurrentTrialRow(savedChapterId);
-      if (!row) return false; // 章節／試閱設定已不存在
-      // nochapter 表的欄位名是 read_free（見 noChapterFreeOpen），兩個欄位名都收。
-      const freeOpen = row.read_free ?? row.free_open;
-      if (freeOpen !== '開放') return false; // 現在不開放試閱
-      const rangeEnd = Number(row.read_range_end);
-      if (!Number.isFinite(rangeEnd) || rangeEnd <= 0) return false; // 沒設定試閱長度＝沒有免費範圍
-      // 場次索引為 0 起算：read_range_end = 4 代表可讀 screen 0~3。
-      const stillFree = savedScreen < rangeEnd;
-      console.log('[Book] 試閱範圍比對 →', {
-        chapterId: savedChapterId, savedScreen, free_open: freeOpen, read_range_end: row.read_range_end, stillFree,
-      });
-      return stillFree;
-    } catch (e) {
-      console.warn('[Book] 試閱設定現況取不到，續讀保守擋下:', e?.message ?? e);
-      return null;
+  const isSavedSpotStillFree = (record) =>
+    isSpotFreeNow({
+      storyId: props.storyId ?? id,
+      isChapterBook: hasChapter,
+      chapterId: record?.chapterId,
+      screen: record?.cachedIndex?.screen,
+    });
+
+  // 未持有、落點又不在免費範圍：導到免費範圍（2026-12-10，取代原本「無法繼續閱讀」→ 回主頁）。
+  // 規則見 services/freeRangeLanding：最後的免費範圍位置 → 免費範圍最前面 → 都沒有才提示後回主頁。
+  // 試閱設定查不到時決定不了落點：比照持有狀態未知，說明無法確認、留在原頁。
+  // 主紀錄不動：故事頁會保護停在付費範圍的那筆，取回權限後照舊從那裡接回。
+  const redirectToFreeRange = async () => {
+    const landing = await resolveFreeRangeLanding({
+      storyId: props.storyId ?? id,
+      storyData,
+      nochapter,
+      name: main_menu_name,
+      author,
+    });
+    if (landing.status === 'spot') {
+      navigation.navigate(routes.HOME, { screen: routes.STORY, params: landing.params });
+      return;
     }
+    if (landing.status === 'none') {
+      showAlert(translate('cannotContinueReadingTitle'), translate('freeRangeNotSet'), [
+        { text: translate('ok'), onPress: () => navigateHome(navigation) },
+      ]);
+      return;
+    }
+    showAlert(translate('cannotContinueReadingTitle'), translate('bookOwnershipCheckFailed'));
   };
 
   // 繼續觀看／再次回味的守門（需求 4、10）：
   //  4. 書籍下架／刪除 → 一律不能再看（堵住一般用戶用本地存檔繞過閘門續看的漏洞）。
-  // 10. 付費書但已被移除書單（伺服器撤銷授權）→ 不能靠存檔續看「付費內容」；跳提示後回主頁。
+  // 10. 付費書但已被移除書單（伺服器撤銷授權）→ 不能靠存檔續看「付費內容」；導到免費範圍。
   //     CMS 書單標註「已退款」的書同樣視為未持有（resolveBookOwnership 比對帳本判定）。
   // role >= 5（小編／管理員）預覽者不受限，一律放行。
-  // 回傳 true 表示可續看／回味；false 表示已擋下（本函式已負責提示與導向，呼叫端不要再導）。
+  // 回傳 true 表示可續看／回味；false 表示已擋下或已改導到免費範圍（本函式已負責提示與導向，呼叫端不要再導）。
   // savedRecord：這次要還原的存檔（繼續觀看＝props、首頁防呆右鍵＝storyCache 那筆、
   //   再次回味＝null，已讀完的書沒有落點）。用來判斷未持有時「落點是否仍在免費範圍內」。
   const canContinueOwned = async (savedRecord) => {
@@ -261,9 +253,16 @@ function Book(props) {
     const isPaid = Number(price) > 0;
     if (isPaid) {
       const { ids: ownedIds, authoritative, owned, refunded, errorMessage } = await resolveBookOwnership(bookId);
-      // 持有狀態「未知」（entitlements 取不到：離線／逾時／非 2xx）時不放行，連本機快取的持有
-      // 也不採信，並把失敗內容告知使用者。不導向、不動存檔：留在原頁，恢復連線後可再點一次。
+      // 持有狀態「未知」（entitlements 取不到：離線／逾時／非 2xx）：
+      //  - 落點仍在免費範圍 → 放行（試閱本來誰都讀得到，故事頁會照自己的持有判斷截斷）。
+      //  - 落點在付費範圍、試閱設定也查不到、或再次回味（沒有落點）→ 不放行，連本機快取的持有
+      //    也不採信，並把失敗內容告知使用者。不導向、不動存檔：留在原頁，恢復連線後可再點一次。
+      //    不導到免費範圍：持有狀態不明，可能其實有買，不能把持有者改送去試閱。
       if (!authoritative) {
+        if ((await isSavedSpotStillFree(savedRecord)) === true) {
+          console.log('[Book] 持有狀態未知但落點在免費範圍 → 照常還原：', bookId);
+          return true;
+        }
         console.warn('[Book] 持有狀態未知（entitlements 取不到），擋下續看：', bookId, errorMessage);
         showAlert(
           translate('cannotContinueReadingTitle'),
@@ -274,7 +273,7 @@ function Book(props) {
       if (!owned) {
         // 權威確認「確實未持有」。此時的判斷依據不是「有沒有買」，而是
         // 「要還原的那個位置，現在還在免費試閱範圍內嗎」——試閱讀者本來就讀得到那一段，
-        // 沒有理由被擋下。超出範圍（或該章已關閉試閱）才跳提示回主頁。
+        // 沒有理由被擋下。超出範圍（或該章已關閉試閱）才導到免費範圍。
         const spotStillFree = await isSavedSpotStillFree(savedRecord);
         if (spotStillFree === true) {
           console.log('[Book] 未持有但存檔落點仍在試閱範圍內 → 照常還原：', bookId);
@@ -285,19 +284,10 @@ function Book(props) {
           showAlert(translate('cannotContinueReadingTitle'), translate('bookOwnershipCheckFailed'));
           return false;
         }
-        console.log('[Book] 付費書未持有且落點不在免費範圍 → 擋下並回主頁：', bookId, '有章節:', hasChapter, '已退款:', refunded, '已持有清單:', ownedIds);
-        // 先明講原因，確認後一律回主頁（分章節／不分章節皆同）：
-        //  - 不可再進故事頁：落點已超出試閱範圍，不分章節書會被截到試閱範圍、夾回試閱最後一場，
-        //    使用者看到的是「被彈回試閱場、還能繼續讀」；若本次持有判斷與故事頁自己的判斷不一致，甚至整本可讀。
-        //  - 存檔不動（不刪、不覆寫），重新解鎖後仍能從原進度接續。
-        //  - 已退款（擁有權還在、CMS 標註退款）的書不能說「請重新解鎖」：購買入口會擋下這本書
-        //   （isRefundedOwnedBook），改用與購買入口同一句「已退款，暫時無法重新解鎖，請聯絡客服」。
-        showAlert(translate('cannotContinueReadingTitle'), translate(refunded ? 'bookRefundedRepurchaseBlocked' : 'bookNeedsUnlock'), [
-          {
-            text: translate('ok'),
-            onPress: () => navigateHome(navigation),
-          },
-        ]);
+        console.log('[Book] 付費書未持有且落點不在免費範圍 → 導到免費範圍：', bookId, '有章節:', hasChapter, '已退款:', refunded, '已持有清單:', ownedIds);
+        // 不跳「無法繼續閱讀」：直接導到免費範圍（見 redirectToFreeRange）。已退款的書同樣導過去，
+        // 要在解鎖列重新購買時，購買入口會說明已退款、暫時無法重新解鎖。
+        await redirectToFreeRange();
         return false;
       }
     }
@@ -556,7 +546,7 @@ function Book(props) {
                 });
               }
             };
-            // 再次回味＝已讀完的書，finishStory 不存落點 → 無免費範圍可比對，未持有即擋下。
+            // 再次回味＝已讀完的書，finishStory 不存落點 → 未持有時一律導到免費範圍（最前面）。
             if (await canContinueOwned(null)) proceed();
           } else {
             // 一般選項：每次點擊都跳出簡介彈窗（showMenuIntro），讓使用者選擇。

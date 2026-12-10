@@ -44,6 +44,11 @@ import useResponsive from '../hook/useResponsive';
 import useCloseModalThen from '../hook/useCloseModalThen';
 import { sortChaptersByOrder, sortScreeningsByOrder } from '../utils/chapterOrder';
 import { resolveStartReadingParams } from '../services/startReadingService';
+import {
+  FREE_SPOT_STORE,
+  isRowFreeAt,
+  resolveFreeRangeLanding,
+} from '../services/freeRangeLanding';
 
 const domain = apiclient.currentBaseUrl() + 'images/update/';
 const initStoryIdx = null;
@@ -480,6 +485,9 @@ function StoryScreen({ route }) {
     } else {
       storage.deleteStory({ storyId }, 'continueStory');
       storage.storeStory({ storyId, storyData, nochapter }, 'finishStory');
+      // 讀完整本：最後的免費範圍位置一併清掉（再次回味若未持有，從免費範圍最前面開始）
+      freeSpotFrozenRef.current = true;
+      storage.deleteStory({ storyId }, FREE_SPOT_STORE);
     }
     // React Navigation 7 的 navigate 預設一律推入新畫面：須帶 pop 才會退回既有 MAIN、
     // 把 STORY（及途中的 CHAPTER）移出 stack，否則讀完的故事頁會留在首頁底下。
@@ -582,6 +590,24 @@ function StoryScreen({ route }) {
     }),
     [cacheData, index.story, index.screen]
   );
+
+  // 最後的免費範圍位置（見 services/freeRangeLanding）：讀到的這一句在免費範圍內（依進場時抓的
+  // 試閱設定現況）就記下來；讀到付費範圍不動，保留最後一次免費位置。不分持有與否都記——持有者被收回後
+  // 也要能回到這裡。讀完整本（finishToHome）後凍結並刪除，再次回味改從免費範圍最前面開始。
+  const freeSpotFrozenRef = useRef(false);
+  const lastFreeSpotKeyRef = useRef(null);
+  const noteFreeSpot = (cached) => {
+    if (freeSpotFrozenRef.current || !trialChecked) return;
+    if (!isRowFreeAt({ free_open, read_range_end }, cached?.screen)) return;
+    const path = Array.isArray(cached.path) ? cached.path : [];
+    const key = [chapterId, cached.screen, cached.story, path.length, path[path.length - 1]].join('|');
+    if (lastFreeSpotKeyRef.current === key) return;
+    lastFreeSpotKeyRef.current = key;
+    storage.storeStory(
+      { storyId, chapterId, read_range_end, free_open, cachedIndex: cached },
+      FREE_SPOT_STORE
+    );
+  };
 
   // 統一的「繼續觀看」進度存檔。story 為 null（尚未讀任一段）時不存。
   const persistProgress = useCallback(() => {
@@ -1052,7 +1078,7 @@ function StoryScreen({ route }) {
     setNotOwnedConfirmed(authoritative && !owned);
     setPurchaseChecked(true);
     wasOwnedRef.current = owned;
-    // 閱讀途中被移除書單：不在這裡一律上鎖——依當下位置處理（免費範圍照常讀、付費範圍跳提示回首頁），
+    // 閱讀途中被移除書單：不在這裡一律上鎖——依當下位置處理（免費範圍照常讀、付費範圍導到免費範圍），
     // 見下方「閱讀中被收回書單」effect。
     // 停在本頁時權限被恢復：場次清單、推進鎖、解鎖列都還是未持有時的樣子，要重掛才讀得到完整內容。
     if (restored && !deferRestore && !canPreview && Number(priceCoins) > 0) handleAccessRestoredRef.current();
@@ -1077,11 +1103,36 @@ function StoryScreen({ route }) {
     };
   }, [rawNavigation, verifyOwnership]);
 
+  // 閱讀中被收回且停在付費範圍 → 導到免費範圍（2026-12-10：取代原本「無法繼續閱讀」→ 回首頁）：
+  //  - 有落點（最後的免費範圍位置，或免費範圍最前面）：原地 replace 重掛到該處。新實例依未持有截斷場次，
+  //    停在付費範圍的主紀錄由 paidProgressRef 保護、不被試閱閱讀覆寫。
+  //  - 本書沒有免費範圍：提示「尚未設置免費範圍場次位置」，確定後回首頁。
+  //  - 試閱設定查不到：決定不了落點，維持原本的「無法繼續閱讀」，確定後回首頁。
+  const redirectToFreeRange = useCallback(async () => {
+    const landing = await resolveFreeRangeLanding({ storyId, storyData, nochapter, name, author });
+    if (unmountedRef.current) return;
+    if (landing.status === 'spot') {
+      console.log('[StoryScreen] 閱讀中失去權限且停在付費範圍 → 導向免費範圍（', landing.source, '）');
+      replacingRef.current = true;
+      rawNavigation.replace(routes.STORY, landing.params);
+      return;
+    }
+    showAlert(
+      translate('cannotContinueReadingTitle'),
+      landing.status === 'none'
+        ? translate('freeRangeNotSet')
+        : translate(refundedRef.current ? 'bookRefundedRepurchaseBlocked' : 'bookNeedsUnlock'),
+      [{ text: translate('ok'), onPress: () => navigateHome(rawNavigation) }],
+      { cancelable: false }
+    );
+  }, [storyId, storyData, nochapter, name, author, rawNavigation]);
+
   // 閱讀中被收回書單（失去閱讀權限）：fetchData 刻意不因持有狀態改變重跑（避免購買後把閱讀位置重設），
   // 場次清單仍是持有時的完整版。只靠 storyLockedRef 鎖住推進不夠——場次切換器換場會解鎖，
   // 試閱內的選項跳轉、場次結尾換場也都以這份清單判斷，會一路讀進付費場次。
   // 依當下位置處理（與繼續觀看守門 Book.canContinueOwned 同一套規則）：
-  //  - 停在付費範圍：跳「無法繼續閱讀」，確定後回首頁。進度不覆寫、不刪，恢復權限後從繼續觀看接回。
+  //  - 停在付費範圍：直接導到免費範圍（redirectToFreeRange，規則見 services/freeRangeLanding）。
+  //    進度不覆寫、不刪，恢復權限後從繼續觀看接回。
   //  - 停在免費範圍：照常閱讀，只把清單截回與進入時相同的可讀範圍（limitToReadableScreenings），
   //    讀到試閱尾端時照試閱流程跳解鎖列。
   // 一開始就未持有時 fetchData 已截好 → 長度相同、不動。
@@ -1105,19 +1156,14 @@ function StoryScreen({ route }) {
       '（目前場次', index.screen, '）');
     if (index.screen >= readable.length) {
       // 停在付費範圍。先同步停存檔與推進（紀錄要非同步讀出來才能記進 paidProgressRef），
-      // 避免跳窗這段空檔被覆寫；自動播放也關掉，不在提示背後繼續推進。
+      // 避免查落點這段空檔被覆寫；自動播放也關掉，不在背後繼續推進。
       skipPersistRef.current = true;
       storyLockedRef.current = true;
       leavingForRevokeRef.current = true;
       setIsAutoPlay(false);
       rememberPaidProgress({ readableCount: readable.length, truncated: true });
       // 清單不截：要離開了，截了反而會觸發「本章播畢」流程（跳解鎖列／接下一章）。
-      showAlert(
-        translate('cannotContinueReadingTitle'),
-        translate(refundedRef.current ? 'bookRefundedRepurchaseBlocked' : 'bookNeedsUnlock'),
-        [{ text: translate('ok'), onPress: () => navigateHome(rawNavigation) }],
-        { cancelable: false }
-      );
+      redirectToFreeRange();
       return;
     }
     rememberPaidProgress({ readableCount: readable.length, truncated: true });
@@ -1141,7 +1187,7 @@ function StoryScreen({ route }) {
     priceCoins,
     index.screen,
     rememberPaidProgress,
-    rawNavigation,
+    redirectToFreeRange,
     isFocused,
   ]);
 
@@ -1543,9 +1589,11 @@ function StoryScreen({ route }) {
     }
     // 剛重建、尚未推進：內容與載入的存檔相同，沒有新進度（此時 index.story 也可能還沒對齊）
     if (restorePinRef.current && story === restoredStoryRef.current) return;
-    if (skipPersistRef.current) return;
     if (index.story === null || !story.length) return;
     const payload = buildPayload();
+    // 最後的免費範圍位置：主紀錄被保護（試閱重讀、收費範圍進度）時照樣更新，所以排在 skipPersistRef 之前
+    noteFreeSpot(payload.cachedIndex);
+    if (skipPersistRef.current) return;
     console.log('[紀錄診斷] 存檔 → screen=', index.screen, 'story=', index.story,
       'pathLen=', payload.cachedIndex.path.length, 'scrollOffset=', payload.cachedIndex.scrollOffset);
     storage.storeStory(payload, 'continueStory');
