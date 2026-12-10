@@ -1389,12 +1389,15 @@ function StoryScreen({ route }) {
       showAlert(translate('cannotPurchaseTitle'), translate('bookRefundedRepurchaseBlocked'));
       return;
     }
-    if (coins < priceCoins) {
+    // 先向後端取最新餘額再判斷：畫面上的 coins 可能是舊值（停在 App 內時後台退款／加值不會推過來），
+    // 用舊值會把其實夠的人誤擋成「金幣不足」。取不到就沿用畫面上的值（扣款時後端仍會再檢查）。
+    const balance = (await refreshCoins(true)) ?? coins;
+    if (balance < priceCoins) {
       showAlert(
         translate('coinsInsufficientTitle'),
         translate('coinsInsufficientMessage', {
           priceLabel: coinCountLabel(priceCoins),
-          coinsLabel: coinCountLabel(coins),
+          coinsLabel: coinCountLabel(balance),
         }),
         [
           { text: translate('cancel'), style: 'cancel', onPress: abandonPurchase },

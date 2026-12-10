@@ -1,7 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useCallback } from 'react';
 import { View, StyleSheet, Image, Pressable, Text } from 'react-native';
 import { toColor, toFontWeight } from '../config/normalizeStyle';
-import { useNavigation, DrawerActions } from '@react-navigation/native';
+import { useNavigation, useFocusEffect, DrawerActions } from '@react-navigation/native';
 import routes from '../navigations/routes';
 import NewsMarquee from './NewsMarquee';
 import { useCoins } from '../store/coinContext';
@@ -17,10 +17,14 @@ function AppHeader({ news, config, onNewsPress }) {
   const { iconSize, rowHeight: headerHeight, rowPaddingHorizontal } = useHeaderMetrics();
   const coinIconSize = ms(20);
 
-  // 組件掛載時刷新金幣餘額
-  useEffect(() => {
-    refreshCoins();
-  }, [refreshCoins]);
+  // 每次回到本頁就刷新金幣餘額，而不只是掛載時：首頁、繼續觀看、我的書單切走後仍保持掛載，
+  // 只在掛載時抓會一直停在舊值（例如停在 App 內時後台退款或加值）。
+  // 非強制：30 秒內已抓過就略過，來回切頁不會頻繁打 API。
+  useFocusEffect(
+    useCallback(() => {
+      refreshCoins();
+    }, [refreshCoins])
+  );
 
   return (
     <View style={[styles.container, { height: headerHeight, paddingHorizontal: rowPaddingHorizontal }]}>

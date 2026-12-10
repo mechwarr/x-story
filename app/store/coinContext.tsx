@@ -9,8 +9,11 @@ const MIN_REFRESH_INTERVAL_MS = 30_000;
 interface CoinContextType {
   coins: number;
   setCoins: (coins: number) => Promise<void>;
-  /** 從 API 刷新餘額；force 為 true 時略過短時間防抖（例如 IAP/購買成功後應傳 true） */
-  refreshCoins: (force?: boolean) => Promise<void>;
+  /**
+   * 從 API 刷新餘額；force 為 true 時略過短時間防抖（例如 IAP/購買成功後應傳 true）。
+   * 回傳刷新後的餘額：被防抖略過時回傳目前持有的值；API 失敗時回傳 null（呼叫端自行退回畫面上的 coins）。
+   */
+  refreshCoins: (force?: boolean) => Promise<number | null>;
 }
 
 const CoinContext = createContext<CoinContextType | undefined>(undefined);
@@ -32,7 +35,13 @@ interface CoinProviderProps {
 export function CoinProvider({ children, resetRef, refreshRef }: CoinProviderProps) {
   const [coins, setCoinsState] = useState<number>(0);
   const lastRefreshAt = useRef<number>(0);
-  const isLoadingRef = useRef<boolean>(false);
+  /** 進行中的 API 請求：並發呼叫共用同一個，後到者也等到這次的結果，不會拿到舊值 */
+  const inflightRef = useRef<Promise<number | null> | null>(null);
+  /** coins 的同步副本：refreshCoins 被防抖略過時要回傳目前的值 */
+  const coinsRef = useRef<number>(0);
+  useEffect(() => {
+    coinsRef.current = coins;
+  }, [coins]);
 
   // 暴露重置函數給外部（登出時呼叫）
   useEffect(() => {
@@ -58,31 +67,38 @@ export function CoinProvider({ children, resetRef, refreshRef }: CoinProviderPro
     }
   }, []);
 
-  // 從 API 獲取最新的金幣餘額（內部實作；並發呼叫時只執行一次）
-  const loadCoinsFromAPI = useCallback(async () => {
-    if (isLoadingRef.current) return;
-    isLoadingRef.current = true;
-    try {
-      const balance = await getUserCoinBalance();
-      // 失敗時 getUserCoinBalance 回傳 null（逾時／401／格式錯誤）。
-      // 此時「不更新畫面成 0、也不更新 lastRefreshAt」——讓 30 秒防抖僅在成功後生效，
-      // 下一次聚焦／導頁能立即重試（修法 4），避免失敗後被防抖鎖住而卡著舊值。
-      if (balance === null) {
-        console.warn('[coinContext] 取金幣餘額失敗，保留現有餘額，稍後可立即重試');
+  // 從 API 獲取最新的金幣餘額（內部實作）。成功回傳餘額，失敗回傳 null。
+  // 並發呼叫共用同一個請求並拿到同一個結果（例如頁面聚焦刷新進行中時按下解鎖）。
+  const loadCoinsFromAPI = useCallback((): Promise<number | null> => {
+    if (inflightRef.current) return inflightRef.current;
+    const request = (async (): Promise<number | null> => {
+      try {
+        const balance = await getUserCoinBalance();
+        // 失敗時 getUserCoinBalance 回傳 null（逾時／401／格式錯誤）。
+        // 此時「不更新畫面成 0、也不更新 lastRefreshAt」——讓 30 秒防抖僅在成功後生效，
+        // 下一次聚焦／導頁能立即重試（修法 4），避免失敗後被防抖鎖住而卡著舊值。
+        if (balance === null) {
+          console.warn('[coinContext] 取金幣餘額失敗，保留現有餘額，稍後可立即重試');
+          await loadCoinsFromStorage();
+          return null;
+        }
+        setCoinsState(balance);
+        coinsRef.current = balance;
+        await tokenStorage.setUserCoin(balance);
+        lastRefreshAt.current = Date.now();
+        console.log('[coinContext] ✓ 從 API 刷新金幣餘額:', balance);
+        return balance;
+      } catch (error) {
+        // 非預期例外同樣不更新 lastRefreshAt，退回本地快取
+        console.error('[coinContext] 從 API 獲取金幣餘額失敗:', error);
         await loadCoinsFromStorage();
-        return;
+        return null;
+      } finally {
+        inflightRef.current = null;
       }
-      setCoinsState(balance);
-      await tokenStorage.setUserCoin(balance);
-      lastRefreshAt.current = Date.now();
-      console.log('[coinContext] ✓ 從 API 刷新金幣餘額:', balance);
-    } catch (error) {
-      // 非預期例外同樣不更新 lastRefreshAt，退回本地快取
-      console.error('[coinContext] 從 API 獲取金幣餘額失敗:', error);
-      await loadCoinsFromStorage();
-    } finally {
-      isLoadingRef.current = false;
-    }
+    })();
+    inflightRef.current = request;
+    return request;
   }, [loadCoinsFromStorage]);
 
   // 初始化時只從 Storage 載入金幣（快速顯示）
@@ -102,14 +118,14 @@ export function CoinProvider({ children, resetRef, refreshRef }: CoinProviderPro
 
   /**
    * 刷新金幣（從 API 重新獲取最新餘額）。
-   * 短時間內重複呼叫會略過 API；傳入 force === true 時強制打 API（例如 IAP/購買成功後）。
+   * 短時間內重複呼叫會略過 API；傳入 force === true 時強制打 API（例如 IAP/購買成功後、解鎖前檢查餘額）。
    */
-  const refreshCoins = useCallback(async (force?: boolean) => {
+  const refreshCoins = useCallback(async (force?: boolean): Promise<number | null> => {
     const now = Date.now();
     if (!force && now - lastRefreshAt.current < MIN_REFRESH_INTERVAL_MS) {
-      return;
+      return coinsRef.current;
     }
-    await loadCoinsFromAPI();
+    return loadCoinsFromAPI();
   }, [loadCoinsFromAPI]);
 
   // 暴露刷新函數給外部（token 刷新成功後呼叫，用新 token 立即重抓餘額）。
